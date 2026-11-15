@@ -28,13 +28,14 @@ solution after the first implementation pass was discarded.
   game on top of it without a second gameplay trait.
 - Make the board pure content and geometry: no rule value, no randomness, no
   score, no mode.
-- Express 2048 and Threes as one numeric board plus a configurable merge
-  threshold rather than two board types or a `Rule` enum.
-- Make spawning an explicit, spawn-only variant that owns values, positions,
-  count, and the score formula, and that never reacts to a swipe.
+- Express 2048 and Threes as one board whose `Tile` carries its kind, so merge
+  behaviour derives from the tile instead of a separate rule value.
+- Make spawning an explicit, spawn-only config that owns values, count, and the
+  score formula, and that never reacts to a swipe. Placement policy is the
+  slot's `rule`, not the config's.
 - Derive score from the board and the spawn record instead of storing a score
   or reporting score deltas.
-- Make `Game` and `Table` first-class, with config and spawn variant shared by
+- Make `Game` and `Table` first-class, with config and spawn config shared by
   every mode.
 - Put graph identity and storage entirely inside the graph module, with
   explicit config and graph schemas.
@@ -42,8 +43,8 @@ solution after the first implementation pass was discarded.
 
 **Non-Goals:**
 
-- A word tile. The numeric board is `u32` now; the word board is a later
-  concrete type implementing the same board trait.
+- A word tile. Tiles carry a numeric kind today (`Tile::Classic | Threes`);
+  the word board is a later concrete type implementing the same traits.
 - Networked multiplayer, replayability, or difficulty beyond `RandomBot`.
 - A second production board type in this change.
 - Preserving the old fused `make_move` contract across the bridge; the bridge
@@ -58,69 +59,326 @@ Every mode is the same three-stage pipeline:
 ```text
         Swipe ───────────── Board ───────────── Spawn
           │                    │                   │
-     merge threshold       content +           values
-     (game config)         geometry            positions
-                                                count
-                                                score credit
+     tile kind           geometry            values
+     (on the tile)        content            count
+                                              score credit
+                                              placement <- slot.rule
 ```
 
-- **Swipe** is a board action. The merge threshold is supplied by the game at
-  the call site; the board does not store it.
+- **Swipe** is a board action. Whether two tiles merge is decided by the kind
+  carried on each tile; no rule value is supplied at the call site.
 - **Board** is the pivot. It owns content, geometry, slide, placement, empty
   positions, and termination. It knows nothing about 2048, Threes, spawning,
   scoring, seats, or modes.
-- **Spawn** is a spawn-only variant. It owns the value source, the position
-  policy, the count, and the score formula. It is shared by every mode.
+- **Spawn** is a spawn-only config. It owns the value source, the count, and
+  the score formula. It is shared by every mode.
+- **Placement** is not the config's job. The slot's `rule` says whether a spawn
+  may use any empty cell or only the line opposite the last swipe.
 - **Score** is not a stage and not stored. It is a function of the board and
-  the spawn record, supplied by the spawn variant.
+  the spawn record, supplied by the spawn config.
 
-### Tiles: natural numbers, no enum
+### Class diagram
 
-Numeric tiles are natural `u32` values. Empty cells are `None` in the grid;
-there is no zero-tile sentinel.
+From the board up to the engine, with the corrections so far: the tile carries
+its kind, `Geometry` replaces the old grid trait, `BoardSlot` is
+`(board, rule)`, the spawn config is data only, the Threes deck is one per
+game, ids belong to the graph, and the engine speaks `Request`/`Response`
+commands — there is no `GameState` DTO.
 
-- Classic tiles: `2, 4, 8, 16, …`
-- Threes tiles: `1, 2, 3, 6, 12, 24, …`
+```mermaid
+classDiagram
+    direction TB
 
-There is no `pub enum Tile`. Adding a tile kind to an enum would force every
-numeric rule, the graph payload, and the frontend to carry a tag for a
-distinction that only matters at the board-type boundary. A later word game is
-a separate concrete board with a word tile type, implementing the same board
-trait; it does not change the numeric board.
+    class Tile {
+        <<enum>>
+        Classic(u32)
+        Threes(u32)
+    }
 
-### Grid
+    class Geometry {
+        <<trait>>
+        +rows() usize
+        +cols() usize
+        +get(pos) Option~Tile~
+        +set(pos, tile)
+        +positions() iterator
+        +empties() Vec~Pos~
+        +line(direction, index) list of cells
+        +slide(direction) Vec~Tile~
+        +is_empty() bool
+        +is_full() bool
+    }
 
-`Grid<T>` is a trait, because the repository already uses other grid
-implementations. The in-repo implementation is `DenseGrid<T>`.
+    class BoardGame {
+        <<trait>>
+        +valid_swipes() Vec~Direction~
+        +spawn_space() SpawnSpace
+        +apply(action) Result~Board, ActionError~
+        +is_terminal() bool
+    }
+
+    class Board {
+        +grid Grid
+    }
+
+    class Action {
+        <<enum>>
+        Swipe(Direction)
+        Place(Vec~Cell~)
+    }
+
+    class SpawnRule {
+        <<enum>>
+        AnyEmpty
+        OppositeLine
+    }
+
+    class BoardSlot {
+        +board Board
+        +rule SpawnRule
+    }
+
+    class GameConfig {
+        +mode ModeConfig
+        +rows u8
+        +cols u8
+        +players u8
+        +spawn SpawnConfig
+        +difficulty Difficulty
+    }
+
+    class ModeConfig {
+        <<enum>>
+        Single
+        Race(shared_spawner)
+        Crossfire(strategy)
+    }
+
+    class SpawnConfig {
+        <<enum>>
+        Classic(weights, count)
+        Threes(seed)
+    }
+
+    class Deck {
+        +cards Vec~u32~
+        +cursor usize
+    }
+
+    class ModeState {
+        <<enum>>
+        Single
+        Race(policy, shared_spawner)
+        Crossfire(cursors, strategy)
+    }
+
+    class Table {
+        +slots list of BoardSlot
+        +seats list
+        +obligations list
+        +agents list
+        +round u32
+        +acted list
+    }
+
+    class Game {
+        +id GameId
+        +config GameConfig
+        +history list
+        -table Table
+        -mode ModeState
+        +act(seat, action) TurnReport
+        +seats() list
+        +obligations() list
+        +candidates(seat, chosen) Candidates
+        +board(slot) Board
+        +pending() list
+        +score(slot) u64
+        +outcome() Outcome
+    }
+
+    class TurnReport {
+        +transitions list
+    }
+
+    class Candidates {
+        +positions list
+    }
+
+    class Outcome {
+        <<enum>>
+    }
+
+    class Seat {
+        +id SeatId
+        +slot BoardSlot
+        +agent AgentRef
+    }
+
+    class Obligation {
+        <<enum>>
+        Swipe
+        Place(target)
+        +seat SeatId
+    }
+
+    class BoardId {
+        <<content addressed>>
+        +value u64
+    }
+
+    class GameId {
+        +value u64
+    }
+
+    class Edge {
+        <<enum>>
+        Swipe(Direction)
+        Spawn(Vec~Cell~)
+    }
+
+    class GraphEdge {
+        +from BoardId
+        +to BoardId
+        +kind Edge
+    }
+
+    class GraphStore {
+        +nodes map from BoardId to Board
+        +edges map from EdgeId to GraphEdge
+    }
+
+    class GraphData {
+        +nodes map from BoardId to Board
+        +edges map from EdgeId to GraphEdge
+    }
+
+    class ImportResult {
+        +success bool
+        +games u32
+    }
+
+    class Request {
+        <<enum>>
+        CreateGame(GameConfig)
+        Act(game, seat, action)
+        GetGame(GameId)
+        GetGraph
+        Import(data)
+    }
+
+    class Response {
+        <<enum>>
+        Created(GameId)
+        Turn(game, TurnReport)
+        Game(serialized Game)
+        Graph(GraphData)
+        Imported(ImportResult)
+    }
+
+    class Engine {
+        +version u32
+        -graph GraphStore
+        -games map from GameId to Game
+        -next_game_nonce u64
+        +handle(request) Response
+    }
+
+    Board ..|> Geometry
+    Board ..|> BoardGame
+    Board --> Tile : cells
+    BoardGame ..> Action
+    BoardSlot --> Board : holds
+    BoardSlot --> SpawnRule : placement
+    GameConfig --> ModeConfig : mode
+    GameConfig --> SpawnConfig : spawn
+    Game --> GameConfig : config
+    Game --> ModeState : mode state
+    Game --> Deck : Threes only, one per Game
+    Game *-- Table
+    Table --> BoardSlot : one per slot
+    Table *-- Seat
+    Table *-- Obligation
+    Game ..> Action : one vocabulary
+    Game ..> TurnReport : returns
+    Engine ..> Action : passes through
+    BoardId ..> Board : content hash
+    Engine *-- GraphStore
+    Engine *-- Game : many
+    Engine ..> Request : receives
+    Engine ..> Response : returns
+    Response --> TurnReport
+    Response --> GraphData
+    Response --> ImportResult
+    GraphStore --> Board : nodes
+    GraphStore --> GraphEdge : edges
+    GraphEdge --> Edge : kind
+    GraphEdge --> BoardId : endpoints
+
+    note for Board "grid::Grid<Option<Tile>>; None is an empty cell, no zero-tile sentinel"
+    note for BoardGame "no rule argument: the tiles answer validity; no id method, identity is a graph concern"
+    note for BoardSlot "the settled pair is (board, rule)"
+    note for SpawnRule "placement policy: AnyEmpty offers every empty cell, OppositeLine narrows to the line opposite the last swipe; type name is a proposal"
+    note for SpawnConfig "data only: weights/count or seed; value drawing and the score formula are free functions over it, not methods"
+    note for Deck "Threes runtime state, one deck per Game, cursor serializes with the game"
+    note for Table "open: what else a slot stores (credit, player, last swipe), and whether last_swipe is per Game or per slot in Race/Crossfire"
+    note for Game "one public entry point: act(seat, action) — swipe and place are Action constructors at the call site, not methods; seats/obligations/board are reads over the private Table; the mode wiring is private and is the only match on ModeState"
+    note for Engine "the whole surface is handle(request) -> Result<Response, EngineError>: commands mutate and record (CreateGame, Act, Import), queries read (GetGame returns the serialized Game with every slot, GetGraph the graph); the engine records TurnReports inside handle, so game and graph meet in exactly one place, and nothing here assumes a single board per game"
+```
+
+### Tiles: a kind and a value
 
 ```rust
-pub trait Grid<T: Copy> {
+pub enum Tile {
+    Classic(u32),
+    Threes(u32),
+}
+```
+
+Empty cells are `None` in the grid; there is no zero-tile sentinel.
+
+- `Classic`: `2, 4, 8, 16, ...`
+- `Threes`: `1, 2, 3, 6, 12, 24, ...`
+
+The tile **is** the kind. Merge behaviour reads it directly, so there is no
+`Rule` value on the board, no `MergeRule` struct, and no threshold threaded
+through board calls. Only these two kinds exist.
+
+A later word game is a separate concrete board with a word tile type,
+implementing the same geometry trait; it does not change the numeric board.
+
+### Geometry
+
+`Geometry` is the trait for positions, lines, and sliding. The `grid` crate
+supplies the storage; `Board` implements the trait over it. There is no
+in-repo `DenseGrid`.
+
+```rust
+pub trait Geometry {
     fn rows(&self) -> usize;
     fn cols(&self) -> usize;
-    fn get(&self, pos: Pos) -> Option<T>;
-    fn set(&mut self, pos: Pos, value: Option<T>);
+    fn get(&self, pos: Pos) -> Option<Tile>;
+    fn set(&mut self, pos: Pos, value: Option<Tile>);
 
     // provided from the four required methods
     fn positions(&self) -> impl Iterator<Item = Pos> + '_;
-    fn indexed_iter(&self) -> impl Iterator<Item = (Pos, Option<T>)> + '_;
+    fn indexed_iter(&self) -> impl Iterator<Item = (Pos, Option<Tile>)> + '_;
     fn empties(&self) -> Vec<Pos>;
-    fn line(&self, direction: Direction, index: u8) -> Vec<(Pos, Option<T>)>;
-    fn slide(&mut self, direction: Direction, merge: impl FnMut(T, T) -> Option<T>) -> Vec<T>;
+    fn line(&self, direction: Direction, index: u8) -> Vec<(Pos, Option<Tile>)>;
+    fn slide(&mut self, direction: Direction) -> Vec<Tile>;
     fn is_empty(&self) -> bool;
     fn is_full(&self) -> bool;
 }
 ```
 
-`DenseGrid<T>` stores `rows`, `cols`, and `Vec<Option<T>>`. The board holds
-`DenseGrid<u32>` concretely. There is no `Board<G: Grid<_>>`: a board is one
-value the graph can store, hash, compare, and serialize, and geometry is
-already independent of 2048/Threes.
+`Board` holds `grid::Grid<Option<Tile>>` and implements `Geometry`. There is no
+`Board<G: Geometry>`: a board is one value the graph can store, hash, compare,
+and serialize, and geometry is already independent of 2048/Threes.
 
-`slide` passes merge operands in reading order (left/upper tile first), even
-when scanning right or down. Numeric merges are commutative, so this is
-invisible today; it keeps the contract correct for the later word board.
+`slide` reads the merge kind off the tiles themselves, and passes operands in
+reading order (left/upper tile first) even when scanning right or down.
 
-### The board trait and the merge threshold
+### The board trait
 
 The board trait keeps only the methods the board itself can answer:
 
@@ -128,141 +386,97 @@ The board trait keeps only the methods the board itself can answer:
 pub(crate) trait BoardGame: Clone + Eq {
     type Action;
 
-    fn valid_swipes(&self, merge: MergeRule) -> Vec<Direction>;
+    fn valid_swipes(&self) -> Vec<Direction>;
     fn spawn_space(&self) -> SpawnSpace;
-    fn apply(&self, action: &Self::Action, merge: MergeRule) -> Result<Self, ActionError>;
-    fn is_terminal(&self, merge: MergeRule) -> bool;
+    fn apply(&self, action: &Self::Action) -> Result<Self, ActionError>;
+    fn is_terminal(&self) -> bool;
 }
 ```
 
-- `valid_swipes` and `is_terminal` take the merge threshold because validity
-  depends on whether the merge would actually change the board.
-- `spawn_space` does not: it is every empty position, in stable order.
-- `apply` is pure. It takes the threshold for a swipe and ignores it for a
-  placement. It returns the new board only; it does not report a score or the
-  produced tiles.
+- `valid_swipes` and `is_terminal` take no rule argument: whether a swipe would
+  change the board is answered by the tiles.
+- `spawn_space` is every empty position, in stable order. It is the full set;
+  the slot's `rule` narrows it when a mode needs the opposite line only.
+- `apply` is pure. It returns the new board only; it does not report a score or
+  the produced tiles.
 - There is no `id` method. Identity is a graph concern.
 
 The numeric board is:
 
 ```rust
 pub(crate) struct Board {
-    pub(crate) grid: DenseGrid<u32>,
+    pub(crate) grid: grid::Grid<Option<Tile>>,
 }
 ```
 
-It has no `rule`, no `threshold`, no deck, no score, and no RNG.
+It has no rule, no threshold, no deck, no score, and no RNG.
 
-`MergeRule` is a small value, not a board field:
+Merge is a function of the tile kind:
+
+- **`Classic`**: equal tiles merge. `2 + 2 = 4`, `8 + 8 = 16`.
+- **`Threes`**: below `3`, different tiles merge only when their sum is at most
+  `3` -- `1 + 2 = 3`, while `1 + 1` and `2 + 2` do not. At or above `3`, equal
+  tiles merge -- `3 + 3 = 6`, `6 + 6 = 12`.
+
+### The spawn config
+
+The spawn config is **spawn-only** and data only. It is selected at
+creation, stored on `GameConfig`, and shared by every mode. It owns what is
+spawned and the score formula — as free functions over it. It never owns a
+swipe callback and it has no methods.
 
 ```rust
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MergeRule {
-    pub split: u32,
-}
-
-impl MergeRule {
-    pub const CLASSIC: Self = Self { split: 2 };
-    pub const THREES: Self = Self { split: 3 };
-
-    pub fn merge(self, a: u32, b: u32) -> Option<u32> {
-        if a < self.split && b < self.split {
-            (a != b && a + b <= self.split).then_some(a + b)
-        } else if a == b {
-            Some(a + b)
-        } else {
-            None
-        }
-    }
+pub enum SpawnConfig {
+    Classic { weights: HashMap<u32, u32>, count: SpawnCount },
+    Threes { seed: u64 },
 }
 ```
 
-The rule is exactly the one the corrections asked for:
-
-- **Below the split**: different tiles merge, and only when their sum is at
-  most the split. With `split = 3`, `1 + 2 = 3`; `1 + 1` and `2 + 2` do not
-  merge.
-- **At or above the split**: equal tiles merge. With `split = 3`, `3 + 3 = 6`,
-  `6 + 6 = 12`; with `split = 2`, classic `2 + 2 = 4`.
-- `split = 2` is classic 2048. `split = 3` is Threes. `split = 4` admits
-  `1 + 2 = 3` and `1 + 3 = 4`, but not `2 + 3 = 5`. Any split is expressible
-  as configuration.
-
-### The spawn variant
-
-The spawn variant is **spawn-only**. It owns what is spawned and how the spawn
-affects the score. It never owns a swipe callback.
+The Threes deck is runtime state, not config: one `Deck` per `Game`, its
+cursor serializing with the game. Value drawing and scoring are free
+functions over the config:
 
 ```rust
-pub(crate) enum SpawnVariant {
-    Classic(ClassicSpawn),
-    Threes(ThreesSpawn),
-}
-
-pub(crate) struct ClassicSpawn {
-    pub weights: HashMap<u32, u32>,
-    pub count: SpawnCount,
-}
-
-pub(crate) struct ThreesSpawn {
-    pub deck: Deck,
-}
-
-pub(crate) struct Deck {
-    pub cards: Vec<u32>,
-    pub cursor: usize,
-}
+fn spawn_count(config: &SpawnConfig, empties: usize) -> usize;
+fn draw_values(config: &SpawnConfig, deck: &mut Deck, rng: &mut RngState) -> Vec<u32>;
+fn spawn_credit(config: &SpawnConfig, tile: u32) -> u64;
+fn score(config: &SpawnConfig, board: &Board, credit: u64) -> u64;
 ```
 
-The spawn variant is asked only spawn-side questions:
-
-```rust
-impl SpawnVariant {
-    pub fn candidates(&self, context: &SpawnContext<'_>) -> Vec<Pos>;
-    pub fn count(&self, empties: usize) -> usize;
-    pub fn values(&mut self, rng: &mut RngState, count: usize) -> Vec<u32>;
-    pub fn spawn_credit(&self, tile: u32) -> u64;
-    pub fn score(&self, board: &Board, credit: u64) -> u64;
-    pub fn default_merge(&self) -> MergeRule;
-}
+There is no `SpawnContext`, no `default_merge`, and no variant method the
+board could call: merge behaviour comes from the tile kind.
 ```
 
-`SpawnContext` supplies the board and the board's last swipe:
+`SwipeTrace` records the direction and the lines a swipe actually changed:
 
 ```rust
-pub(crate) struct SpawnContext<'a> {
-    pub board: &'a Board,
-    pub last_swipe: Option<&'a SwipeTrace>,
-    pub chosen: &'a [Pos],
-}
-
 pub(crate) struct SwipeTrace {
     pub direction: Direction,
     pub changed_lines: Vec<u8>,
 }
 ```
 
-`SwipeTrace` lives on `Game`, not on the variant. The game updates it after a
-successful swipe; the variant reads it when a spawn is due. This is the
-redesign that removes `after_swipe`:
+It is spawn-side data, not a callback: nothing on the spawn config reacts to
+a swipe, and there is no `after_swipe`. When a spawn is due, the game
+narrows `spawn_space()` with the slot's `SpawnRule`:
 
-- A Classic spawn ignores the trace and offers every empty position.
-- A Threes spawn uses the trace to offer empty cells on the edge opposite the
-  swipe, in the lines the swipe actually changed.
+- `AnyEmpty` offers every empty cell.
+- `OppositeLine` offers the empty cells on the line opposite the trace's
+  direction, among the lines the swipe changed.
 - An opening spawn has no trace, so it offers every empty cell.
 
-The variant never mutates during a swipe, and no swipe-side method exists on
-it. The only mutation is the deck cursor advancing when values are drawn.
+The config never mutates during a swipe; the only spawn-side mutation is the
+deck cursor advancing when values are drawn.
 
-The variant is shared by every mode. A per-slot `credit` value (described
-below) carries the spawn-side score contribution so a shared variant does not
-need per-slot mutable state.
+The spawn config is shared by every mode. A per-slot `credit` value
+(described below) carries the spawn-side score contribution so a shared
+config does not need per-slot mutable state.
 
 ### Scoring: derived, not stored
 
 There is no `score` field on a slot, no `ScoreDelta`, and no `Scoring` enum.
-The spawn variant owns the formula because the formula depends on what was
-spawned.
+The spawn config owns the formula because the formula depends on what was
+spawned; the formula is a free function over the config.
 
 **Classic.** The running 2048 score is the sum of all merge outputs. It can be
 recovered from the board and the values that ever entered it:
@@ -288,9 +502,10 @@ So `3 → 3`, `6 → 9`, `12 → 27`, `24 → 81`. The score is the sum over the
 board; spawned `1`s and `2`s contribute nothing, and the variant therefore
 does not need a credit adjustment.
 
-`SpawnVariant::spawn_credit` returns the value to add to the slot's credit,
-and `SpawnVariant::score` computes the score from the current board and that
-credit. The game computes a score on demand; nothing stores one.
+`spawn_credit(&SpawnConfig, tile)` returns the value to add to the slot's
+credit, and `score(&SpawnConfig, board, credit)` computes the score from the
+current board and that credit. The game computes a score on demand; nothing
+stores one.
 
 ### Game and Table are first-class
 
@@ -300,28 +515,21 @@ the game, and one `Table` owns the shared state:
 ```rust
 pub struct Game {
     pub id: GameId,
-    pub config: GameConfig,
-    pub variant: SpawnVariant,
+    pub config: GameConfig, // carries the SpawnConfig; there is no separate variant field
     table: Table,
     mode: ModeState,
     history: Vec<Action>,
-    last_swipe: Option<SwipeTrace>,
 }
 
 pub(crate) struct Table {
-    pub slots: Vec<Slot>,
+    pub slots: Vec<BoardSlot>,
     pub seats: Vec<Seat>,
     pub obligations: Vec<Obligation>,
     pub agents: Vec<Agent>,
     pub round: u32,
     pub acted: Vec<SeatId>,
-}
-
-pub(crate) struct Slot {
-    pub id: BoardSlot,
-    pub board: Board,
-    pub credit: u64,
-    pub player: Option<PlayerId>,
+    // what else a slot stores — spawn credit, owner, last-swipe trace —
+    // is open, see the Table note in the class diagram
 }
 
 pub(crate) enum ModeState {
@@ -331,32 +539,36 @@ pub(crate) enum ModeState {
 }
 ```
 
-`config` and `variant` are on `Game`, so every mode receives them. No mode
-carries its own copy of dimensions, merge threshold, weights, deck, or spawn
-count. The mode-specific state is only what genuinely differs: the Race
-fairness policy, or the Crossfire cursors and target strategy.
+`config` is on `Game`, so every mode receives it — dimensions, players, and
+the spawn config. No mode carries its own copy of dimensions, weights, deck,
+or spawn count. The mode-specific state is only
+what genuinely differs: the Race fairness policy, or the Crossfire cursors
+and target strategy.
 
 `Game` is the public gameplay surface:
 
 ```rust
 impl Game {
+    pub fn act(&mut self, seat: SeatId, action: Action) -> Result<TurnReport, GameError>;
+
+    // reads over the private Table
     pub fn seats(&self) -> &[Seat];
     pub fn obligations(&self) -> &[Obligation];
     pub fn board(&self, slot: BoardSlot) -> Option<&Board>;
     pub fn candidates(&self, seat: SeatId, chosen: &[Pos]) -> Candidates;
-    pub fn swipe(&mut self, seat: SeatId, direction: Direction) -> Result<TurnReport, GameError>;
-    pub fn place(&mut self, seat: SeatId, cells: Vec<Cell>) -> Result<TurnReport, GameError>;
-    pub fn pending(&self) -> Vec<SeatId>;
+    pub fn pending(&self) -> &[SeatId];
     pub fn score(&self, slot: BoardSlot) -> u64;
     pub fn outcome(&self) -> Option<Outcome>;
 }
 ```
 
-`swipe` and `place` build the shared `Action`, call one private `play`, run
-the mode wiring (which is the only match on `ModeState`), and drive every
+`act` is the only public gameplay entry point: callers construct
+`Action::Swipe(direction)` or `Action::Place(cells)` at the call site, and
+`act` runs the mode wiring (the only match on `ModeState`) and drives every
 automated obligation that becomes due until a human obligation is pending.
-They return a `TurnReport` of board transitions; the engine records those into
-the graph.
+It returns a `TurnReport` of board transitions. There is no `swipe`/`place`
+pair on `Game`, and no gameplay verb on `Engine` either — the engine reaches
+`Game` only by handling `Request::Act`.
 
 A mode is a private set of wiring methods selected by `ModeState`, not a
 public trait. Adding a mode adds a variant and its wiring; no public
@@ -366,38 +578,34 @@ abstraction changes.
 
 `BoardId`, `EdgeId`, and `GameId` move from `types.rs` into
 `graph/ids.rs`. The board trait loses `id`; the graph computes board identity
-because identity depends on both content and the merge threshold.
+from board content. The tile carries its kind, so kind is hashed with the
+cells — no threshold is threaded in.
 
 ```rust
 pub struct BoardId(u64);
 pub struct EdgeId(u64);
 pub struct GameId(u64);
 
-impl BoardId {
-    pub fn from_node(node: &BoardNode) -> Self {
+impl From<&Board> for BoardId {
+    fn from(board: &Board) -> Self {
         let mut h = Fnv1a::new();
-        h.write_u32(node.merge.split);
-        node.board.hash_content(&mut h);
+        board.hash_content(&mut h);
         Self(h.finish())
     }
 }
 ```
 
-Two boards with the same cells but different merge thresholds have different
-futures, so they must not share a node. Including the threshold is what keeps
-one graph store correct when a Classic game and a Threes game run together.
-The board itself still carries no rule.
+Boards whose cells match but whose tile kinds differ are different boards and
+must not share a node. Hashing the content, kind included, keeps one graph
+store correct when a Classic game and a Threes game run together. The board
+itself still carries no rule and no id.
 
 ### Graph storage schema
 
-The graph is an explicit pair of maps. There is no hidden index to rebuild.
+The graph is an explicit pair of maps. There is no hidden index to rebuild,
+and the node is the board itself — no wrapper, no rule field.
 
 ```rust
-pub(crate) struct BoardNode {
-    pub merge: MergeRule,
-    pub board: Board,
-}
-
 pub(crate) struct GraphEdge {
     pub from: BoardId,
     pub to: BoardId,
@@ -410,7 +618,7 @@ pub(crate) enum Edge {
 }
 
 pub(crate) struct GraphStore {
-    pub nodes: HashMap<BoardId, BoardNode>,
+    pub nodes: HashMap<BoardId, Board>,
     pub edges: HashMap<EdgeId, GraphEdge>,
 }
 ```
@@ -424,42 +632,42 @@ The serialized graph schema is:
 {
   "nodes": {
     "<BoardId>": {
-      "merge": { "split": 2 },
-      "board": {
-        "dim": [4, 4],
-        "tiles": [{ "pos": { "r": 0, "c": 1 }, "tile": 2 }]
-      }
+      "dim": [4, 4],
+      "tiles": [{ "pos": { "r": 0, "c": 1 }, "tile": { "Classic": 2 } }]
     }
   },
   "edges": {
-    "<EdgeId>": {
+    "<EdgeId-A>": {
       "from": "<BoardId>",
       "to": "<BoardId>",
       "kind": { "Swipe": "Left" }
+    },
+    "<EdgeId-B>": {
+      "from": "<BoardId>",
+      "to": "<BoardId>",
+      "kind": { "Spawn": [{ "pos": { "r": 3, "c": 2 }, "value": 4 }] }
     }
   }
 }
 ```
 
-The graph stores boards, merge thresholds, and board actions. It never stores
-a game, a seat, a slot, a score, a spawn variant, or a mode.
+The graph stores boards and board actions. It never stores a game, a seat, a
+slot, a score, a spawn config, or a mode.
 
 ### Config schema
 
-Creation takes a shared config and a spawn-variant config:
+One creation payload: a `GameConfig`. The spawn config is a field of it, and
+`ModeConfig` is an enum of the mode's options. There is no `CreateGame`
+wrapper, no separate `variant` field, and no `merge` field — merge derives
+from the tile kind.
 
 ```rust
-pub struct CreateGame {
-    pub config: GameConfig,
-    pub variant: VariantConfig,
-}
-
 pub struct GameConfig {
     pub mode: ModeConfig,
     pub rows: u8,
     pub cols: u8,
     pub players: u8,
-    pub merge: Option<MergeRule>,
+    pub spawn: SpawnConfig,
     pub difficulty: Difficulty,
 }
 
@@ -469,7 +677,7 @@ pub enum ModeConfig {
     Crossfire { strategy: TargetStrategy },
 }
 
-pub enum VariantConfig {
+pub enum SpawnConfig {
     Classic { weights: HashMap<u32, u32>, count: SpawnCount },
     Threes { seed: u64 },
 }
@@ -480,50 +688,27 @@ pub enum SpawnCount {
 }
 ```
 
-`merge: None` means the variant's default: `MergeRule::CLASSIC` for Classic,
-`MergeRule::THREES` for Threes. An explicit `merge` overrides it, so `split: 4`
-is a real game configuration rather than a code change.
+At creation Classic keeps weights and count; Threes shuffles a deck from the
+seed. `Game` stores the resolved `GameConfig` and the live deck.
 
-At creation the engine builds the live `SpawnVariant` from `VariantConfig`:
-Classic keeps weights and count; Threes shuffles a deck from the seed. `Game`
-stores the resolved `GameConfig` and the live `SpawnVariant`.
-
-A creation payload:
+A creation payload, with the enum variants spelled out:
 
 ```json
 {
-  "config": {
-    "mode": { "Race": { "shared_spawner": true } },
-    "rows": 4,
-    "cols": 4,
-    "players": 3,
-    "merge": null,
-    "difficulty": 1
+  "mode": { "Race": { "shared_spawner": true } },
+  "rows": 4,
+  "cols": 4,
+  "players": 3,
+  "spawn": {
+    "Classic": { "weights": { "2": 9, "4": 1 }, "count": { "Fixed": 1 } }
   },
-  "variant": {
-    "Classic": {
-      "weights": { "2": 9, "4": 1 },
-      "count": { "Fixed": 1 }
-    }
-  }
+  "difficulty": 1
 }
 ```
 
-A Threes single-player payload:
-
-```json
-{
-  "config": {
-    "mode": "Single",
-    "rows": 4,
-    "cols": 4,
-    "players": 1,
-    "merge": null,
-    "difficulty": 1
-  },
-  "variant": { "Threes": { "seed": 42 } }
-}
-```
+Other variants occupy the same shape: `"mode": "Single"`,
+`"spawn": { "Threes": { "seed": 42 } }`. There is no second payload
+specification.
 
 The engine serialization schema is:
 
@@ -533,11 +718,17 @@ The engine serialization schema is:
   "graph": { "nodes": {}, "edges": {} },
   "games": {
     "<GameId>": {
-      "id": "<GameId>",
-      "config": { "mode": "Single", "rows": 4, "cols": 4, "players": 1, "merge": null, "difficulty": 1 },
-      "variant": { "Threes": { "deck": { "cards": [1, 2, 3], "cursor": 0 } } },
+      "config": {
+        "mode": "Single",
+        "rows": 4,
+        "cols": 4,
+        "players": 1,
+        "spawn": { "Threes": { "seed": 42 } },
+        "difficulty": 1
+      },
+      "deck": { "cards": [1, 2, 3], "cursor": 0 },
       "table": {
-        "slots": [{ "id": 0, "board": {}, "credit": 0, "player": 0 }],
+        "slots": [{ "board": {}, "rule": "AnyEmpty" }],
         "seats": [],
         "obligations": [],
         "agents": [],
@@ -545,13 +736,15 @@ The engine serialization schema is:
         "acted": []
       },
       "mode": "Single",
-      "history": [],
-      "last_swipe": null
+      "history": []
     }
   },
   "next_game_nonce": 1
 }
 ```
+
+The game is keyed by its map key; there is no `"id"` field inside it. The
+deck is runtime state serialized next to the config, not part of it.
 
 ### Module diagram
 
@@ -559,51 +752,41 @@ The engine serialization schema is:
 crates/core/src
 │
 ├── lib.rs                 facade: re-exports only
-├── hash.rs                Fnv1a
 │
 ├── grid/
-│   ├── mod.rs             Grid<T> trait · Pos
-│   └── dense.rs           DenseGrid<T>
+│   └── mod.rs             Pos
 │
 ├── board/
-│   ├── mod.rs             BoardGame trait · Action · Cell · Direction
-│   │                      SpawnSpace · ActionError
-│   ├── numeric.rs         Board { grid: DenseGrid<u32> } · impl BoardGame
-│   └── merge.rs           MergeRule { split } · merge
+│   ├── mod.rs             Board · BoardGame · Geometry · Tile · Action · Cell
+│   │                      Direction · SpawnSpace · ActionError
+│   └── move_logic.rs      line scan · slide · merge (decided by tile kind)
 │
 ├── graph/
-│   ├── mod.rs             GraphStore · BoardNode · GraphEdge · Edge · GraphData
-│   └── ids.rs             BoardId · EdgeId · GameId
+│   ├── mod.rs             GraphStore · GraphEdge · Edge · GraphData
+│   ├── ids.rs             BoardId · EdgeId · GameId
+│   └── hash.rs            Fnv1a, internal to graph
 │
-├── game/
-│   ├── mod.rs             Game (first-class) · Table · Slot · Seat
-│   │                      Obligation · Agent · ModeState
-│   ├── config.rs          CreateGame · GameConfig · ModeConfig
-│   │                      VariantConfig · SpawnCount · Difficulty
-│   ├── spawn/
-│   │   ├── mod.rs         SpawnVariant · SpawnContext · SwipeTrace
-│   │   ├── classic.rs     ClassicSpawn
-│   │   └── threes.rs      ThreesSpawn · Deck · rarity
-│   ├── single.rs          private Single wiring
-│   ├── race.rs            private Race wiring
-│   ├── crossfire.rs       private Crossfire wiring
-│   └── fairness.rs        SpawnPolicy · Shortfall · Divergence
-│
-├── engine.rs              Engine · GameState · SlotState · ImportResult
+├── engine.rs              Engine · Request · Response · EngineError
+│                          ImportResult
+│                          Game · Table · Seat · Obligation · Agent · ModeState
+│                          GameConfig · ModeConfig · SpawnConfig · SpawnCount
+│                          Difficulty · TargetStrategy
+│                          Deck · SwipeTrace · SpawnPolicy
+│                          spawn free functions (count · draw · credit · score)
+│                          private mode wiring: single · race · crossfire
 └── ...
 ```
 
 Dependency direction:
 
 ```text
-  grid ──▶ board ──▶ game ──▶ engine ──▶ wasm · tui · merge-cli
-             │          │         ▲
-             └──▶ graph ┘─────────┘
+  grid ──▶ board ──▶ engine ──▶ wasm · tui · merge-cli
+             │          ▲
+             └──▶ graph ┘
 ```
 
-- `grid` knows only `Pos` and storage.
+- `grid` holds `Pos`; the external `grid` crate supplies storage.
 - `board` knows `grid`, and nothing about games.
-- `game` knows `board` and `graph::ids`, and nothing about `GraphStore`.
 - `graph` knows `board` and `ids`, and nothing about games.
 - `engine` is the only place that joins a `Game` to a `GraphStore`.
 
@@ -613,27 +796,27 @@ Only the facade is `pub`:
 
 ```text
 pub
-  Engine · GameState · SlotState · ImportResult
-  CreateGame · GameConfig · ModeConfig · VariantConfig
-  SpawnCount · Difficulty · TargetStrategy
+  Engine · EngineError · Request · Response · ImportResult
+  Game · GameError · Seat · SeatId · Obligation · Agent · Candidates
+  · TurnReport
+  GameConfig · ModeConfig · SpawnConfig · Difficulty · TargetStrategy
   Action · Direction · Pos · Cell · SpawnSpace
-  Board · MergeRule
+  Board · BoardGame · Geometry · Tile · BoardSlot · SpawnRule
   BoardId · EdgeId · GameId
-  Edge · GraphData · Outcome · Candidates
+  Edge · GraphData · Outcome
 
 pub(crate)
-  Game · Table · Slot · Seat · Obligation · Agent · ModeState
-  SpawnVariant · ClassicSpawn · ThreesSpawn · Deck
-  SpawnContext · SwipeTrace · SpawnPolicy · TurnReport
-  BoardGame · Grid · DenseGrid · GraphStore · BoardNode
+  Table · ModeState · Deck · SpawnPolicy · SwipeTrace
+  GraphStore · GraphEdge
 
 private
   line/slide helpers · merge helpers · score helpers · mode wiring helpers
 ```
 
 Tests use `pub(crate)` types directly. No public method exists only to forward
-to another public method. `Board::swipe`, `Board::place`, `Game::swipe`,
-`Game::place`, and `Engine::swipe` each do the work their name says.
+to another public method. There is no `swipe`/`place` pair on `Board` or
+`Game`: each takes one `Action` and does the work the action names. `Engine`
+has no gameplay verbs at all — commands are its API.
 
 ### Modes
 
@@ -646,36 +829,77 @@ Every mode is the same pipeline with a different seat table:
 | `Crossfire` | N ≥ 2 | one per player | one per player | one rotating target |
 
 All three use the same `Board`, the same `GameConfig`, and the same
-`SpawnVariant`. The variant is selected at creation and can be Classic or
-Threes under any mode. A Threes spawn in Crossfire uses the target board's
-last swipe trace to choose its edge; a Classic spawn uses every empty cell.
+`SpawnConfig`. The spawn config is selected at creation and can be Classic or
+Threes under any mode. Placement follows the target slot's `SpawnRule`:
+`AnyEmpty` offers every empty cell, `OppositeLine` narrows to the line
+opposite that board's last swipe.
+
+### Commands
+
+The engine hands out no object references. Its whole surface is one entry
+point:
+
+```rust
+impl Engine {
+    pub fn handle(&mut self, request: Request) -> Result<Response, EngineError>;
+}
+
+pub enum Request {
+    CreateGame(GameConfig),
+    Act { game: GameId, seat: SeatId, action: Action },
+    GetGame(GameId),
+    GetGraph,
+    Import(data),
+}
+
+pub enum Response {
+    Created(GameId),
+    Turn { game: GameId, turn: TurnReport },
+    Game(String),   // the serialized Game: config, table with every slot, mode, history
+    Graph(GraphData),
+    Imported(ImportResult),
+}
+```
+
+- **Commands mutate.** `CreateGame` and `Act` run the game and record the
+  resulting transitions into the graph *inside* `handle` — the command is the
+  one place where game and graph meet. `Import` replaces wholesale.
+- **Queries read.** `GetGame` returns the serialized `Game`, table and every
+  slot included. There is no `GameState` DTO and no `active_board`: the
+  frontend derives which board to render from the pending seat's slot.
+- **Everything is serializable.** Requests and responses are the wire
+  format. The wasm bridge, the TUI, and a future network client all send the
+  same `Request`s, and a database can later sit behind `handle` without
+  changing the surface.
 
 ### The turn
 
 ```text
-Engine::swipe(game, seat, dir)
-  → Game::swipe
-    → Board::apply(Swipe(dir), merge)
-    → update last_swipe (direction + changed lines)
+handle(Request::Act { game, seat, action: Action::Swipe(dir) })
+  → Game::act(seat, action)
+    → Board::apply(Swipe(dir))
+    → update the slot's last swipe (direction + changed lines)
     → create the placement obligation
     → drive automated seats until a human obligation is pending
     → TurnReport { transitions, created, resolved, pending }
+  → handle records each transition:
+      insert before/after boards, id = BoardId::from(&board)
+      insert the Swipe or Spawn edge
+  → Response::Turn { game, turn }
 
-Engine records each transition:
-  insert before/after boards with Game::merge()
-  insert the Swipe or Spawn edge
-
-Engine::place(game, seat, cells)
-  → Game::place
-    → SpawnVariant::candidates / values / spawn_credit
-    → Board::apply(Place(cells), merge)
+handle(Request::Act { game, seat, action: Action::Place(cells) })
+  → Game::act(seat, action)
+    → draw spawn values from SpawnConfig (free function over it)
+    → narrow spawn_space() by the target slot's SpawnRule
+    → Board::apply(Place(cells))
     → update slot credit
     → create the next swipe obligation
     → TurnReport
 ```
 
-The engine never invents a transition. It records the transitions the game
-reports and returns the new state.
+`handle` is not a second implementation: it calls `Game::act` exactly once
+and records the transitions the game reports. The engine never invents a
+transition.
 
 ### Opening and termination
 
@@ -702,50 +926,54 @@ match at storage.
 
 ### D2. The board holds no rule
 
-A `Rule` value on the board fixes the merge to the stored content, so the same
-cells cannot participate in two variants without duplicating the board. The
-merge threshold is a game setting passed into `valid_swipes` and `apply`. The
-graph stores the threshold next to the board because identity depends on it;
-the board value stays pure content.
+A `Rule` value on the board would fix merge behaviour to the stored content
+and force a threshold through every call. Instead the tile carries its kind,
+so merge behaviour travels with the content. The board answers
+`valid_swipes`, `apply`, and `is_terminal` with no rule argument, and the
+graph hashes board content alone — kind included — because two boards whose
+cells differ in kind are different boards.
 
-### D3. Numeric tiles stay natural
+### D3. The tile carries its kind
 
-`u32` is the numeric tile. There is no `Tile` enum and no signed sentinel.
-Threes' `3`, `6`, `12` are stored as themselves. A later word game is a
-different concrete board with a different tile type, implementing the same
-board trait. This keeps the numeric graph readable and avoids a tag on every
-cell.
+`Tile::Classic(u32) | Threes(u32)` tags every cell. Merge behaviour, and any
+future kind-specific behaviour, reads the tag; there is no parallel rule
+value, no threshold threading, and no sentinel encoding. A later word game is
+a different concrete board with a different tile type, implementing the same
+traits.
 
-### D4. Merge is a threshold, not a rule enum
+### D4. Merge derives from the tile kind
 
-`MergeRule { split }` expresses both games and every intermediate:
+Only two kinds exist, and each defines its own merge:
 
-- `split = 2`: equal tiles at or above 2 merge; classic 2048.
-- `split = 3`: different tiles below 3 merge when their sum is at most 3;
-  equal tiles at or above 3 merge; Threes.
-- `split = 4`: `1 + 2` and `1 + 3` merge; `2 + 3` does not.
+- `Classic`: equal tiles merge. `2 + 2 = 4`, `8 + 8 = 16`.
+- `Threes`: below `3`, different tiles merge only when their sum is at most
+  `3` -- `1 + 2 = 3`, while `1 + 1` and `2 + 2` do not. At or above `3`,
+  equal tiles merge -- `3 + 3 = 6`, `6 + 6 = 12`.
 
-The threshold is configuration, so a new numeric variant is not a new type.
+There is no `MergeRule { split }` and no `split = 4` configuration; a
+hypothetical intermediate split was never a real game, and the configurability
+would leak a rule value into the board and the graph.
 
-### D5. Spawn variant is spawn-only
+### D5. Spawn config is spawn-only and data only
 
-The variant answers four spawn-side questions — where, how many, which values,
-and what the spawn contributes to the score — plus the variant's default merge.
-It has no swipe method, no `after_swipe`, and no mode knowledge. The game owns
-`SwipeTrace` and passes it as context when a spawn is due.
+The spawn config answers what is spawned — values, count, score formula — as
+an enum of data plus free functions over it. It has no methods, no swipe
+method, no `after_swipe`, and no mode knowledge. The slot's `SpawnRule` owns
+placement; the game narrows `spawn_space()` with it and reads the `SwipeTrace`
+when a spawn is due.
 
 ### D6. Scoring is derived
 
 The board reports no score and `apply` returns no score delta. Classic score is
 `Σ t·(log2 t − 1)` minus the spawn credit; Threes score is the rarity sum over
-the board. The spawn variant owns both formulas, and the game computes a score
-when it needs one. A slot stores only the spawn credit, which is spawn
-bookkeeping, not a score.
+the board. Both formulas are free functions over the spawn config, and the
+game computes a score when it needs one. A slot stores only the spawn credit,
+which is spawn bookkeeping, not a score.
 
-### D7. Config and spawn variant are shared by all modes
+### D7. Config and spawn config are shared by all modes
 
-`GameConfig` and `SpawnVariant` are fields on `Game`. A mode adds only its seat
-wiring, fairness policy, or target cursors. This prevents dimensions, merge,
+`GameConfig` — carrying `SpawnConfig` — is a field on `Game`. A mode adds only
+its seat wiring, fairness policy, or target cursors. This prevents dimensions,
 weights, deck, and count from being repeated per mode and drifting.
 
 ### D8. Table is first-class
@@ -756,22 +984,24 @@ weights, deck, and count from being repeated per mode and drifting.
 ### D9. Ids belong to the graph
 
 `BoardId`, `EdgeId`, and `GameId` live in `graph/ids.rs`. The board trait does
-not report identity. `BoardId` hashes the merge threshold and content;
-`EdgeId` hashes the transition; `GameId` is nonce-derived. The graph node
-stores the merge threshold so identity can be recomputed on import.
+not report identity. `BoardId` hashes board content — tile kind included;
+`EdgeId` hashes the transition; `GameId` is nonce-derived. The graph node is
+the board itself, so identity is recomputable on import with no stored rule.
 
-### D10. Grid is a trait; Board is concrete
+### D10. Geometry is a trait; Board is concrete
 
-`Grid<T>` is the reusable geometry contract. `DenseGrid<T>` is the in-repo
-implementation. `Board` is the concrete numeric board and holds
-`DenseGrid<u32>`. There is no `Board<G>`: the graph needs one concrete board
-value, and geometry does not vary with the game.
+`Geometry` (the renamed grid trait) is the reusable positions/lines/sliding
+contract. The external `grid` crate supplies storage; there is no in-repo
+`DenseGrid`. `Board` is the concrete board, implementing `Geometry` and
+`BoardGame` over `grid::Grid<Option<Tile>>`. There is no `Board<G>`: the graph
+needs one concrete board value, and geometry does not vary with the game.
 
 ### D11. Public surface is a facade
 
-Only cross-crate needs are `pub`. `Game`, `Table`, `SpawnVariant`,
-`BoardGame`, `Grid`, `GraphStore`, and their helpers are `pub(crate)` or
-private. No shallow public aliases.
+Only cross-crate needs are `pub`. `Game`, `Table`, `ModeState`, `Deck`,
+`GraphStore`, and the wiring helpers are `pub(crate)` or private; `SpawnConfig`
+and `BoardGame` are public because callers construct payloads and read boards.
+No shallow public aliases.
 
 ### D12. One action vocabulary and obligations
 
@@ -788,22 +1018,23 @@ it. The no-skip ledger records and repays shortfalls and marks divergence.
 
 ### D14. Spawn count is configuration
 
-`SpawnCount::{Fixed, ByEmpties}` belongs to the Classic spawn variant. The
-Threes variant places one card. A scaled count is `ceil(ln(empties))`, clamped
+`SpawnCount::{Fixed, ByEmpties}` belongs to the Classic spawn config. A
+Threes spawn places one card. A scaled count is `ceil(ln(empties))`, clamped
 to the slot's empties and never below one for a fillable slot.
 
-### D15. The engine is the driver and recorder
+### D15. The engine is the command handler and recorder
 
 `Game` drives automated obligations until a human obligation is pending.
-`Engine` records the resulting transitions into the graph and returns the
-state. Agent RNG, the deck, the spawn credit, and the last swipe all serialize
-with the game.
+`Engine::handle` runs a `Request`, records the resulting transitions into
+the graph, and answers with a `Response` — the recording happens inside the
+command, so there is exactly one place where game and graph meet. Agent RNG,
+the deck, the spawn credit, and the last swipe all serialize with the game.
 
 ### D16. A match opens with a spawn
 
 Creation inserts empty boards and resolves an opening placement. No starting
 tile is special-cased. Every tile, including the first, arrives through the
-spawn variant.
+spawn config.
 
 ### D17. `Edge::Move` becomes `Edge::Swipe`
 
@@ -811,44 +1042,52 @@ spawn variant.
 The serialized kind tag stays `0`, so edge identity for an unchanged
 transition is stable.
 
+### D18. The engine API is commands, not object references
+
+`Engine::handle(Request) -> Result<Response, EngineError>` is the only entry
+point. `GameState` is gone: it assumed one board per game through
+`active_board` and threw the `Table` away, while a game now holds several
+slots. Commands mutate inside `handle` — where the game's `TurnReport` is
+recorded into the graph — and queries answer with the serialized `Game` or
+the graph. Both sides are serializable, so the same surface is the wire
+format for the bridge, a network client, and a future database.
+
 ## Risks / Trade-offs
 
-- **Threshold in `BoardId` means variants do not share nodes.** Two games with
-  different `split` values never converge, even on identical cells. That is
-  correct: their futures differ. The graph remains one store.
+- **A tag on every tile.** `Tile::Classic(u32) | Threes(u32)` adds a
+  discriminant to each cell and makes the serialized tile an enum instead of a
+  bare number. That is the cost of letting merge behaviour travel with the
+  content instead of a threshold threaded through every call.
 - **Recomputing score is O(cells).** Boards are small, and a score is computed
   only when the UI or an outcome asks. If it ever matters, a cached score can
   be added without changing the formula.
-- **The merge threshold is threaded through board calls.** This is deliberate.
-  Storing it on the board would make the board content-dependent; passing it
-  keeps the board pure and makes the variant explicit at the call site.
-- **Spawn credit is per slot.** A shared spawn variant cannot hold one credit
+- **Spawn credit is per slot.** A shared spawn config cannot hold one credit
   for several boards. The credit lives on the slot and is passed into the
-  variant's score formula.
+  free score function.
 - **Old exports stop deserializing.** `Engine::version` is bumped with the
   graph-format change, and the version is checked before the graph is parsed.
-- **`tui` and `merge-cli` use the old fused API.** They must be ported to the
-  `Game` verbs and to the graph's explicit schema.
+- **`tui` and `merge-cli` use the old fused API.** They must be ported to
+  `Engine::handle` and to the graph's explicit schema.
 - **The Threes deck is serialized state.** Import must restore the deck cursor,
   or the next card changes. The export/import test covers it.
-- **Crossfire with the Threes variant needs a swipe trace.** The target board's
+- **Crossfire with Threes spawning needs a swipe trace.** The target board's
   last trace is used; if none exists, any empty cell is admissible. The spec
   states this explicitly.
 
 ## Migration Plan
 
-1. **Group 2:** `Grid` trait + `DenseGrid`, `MergeRule`, the board trait, the
-   concrete numeric `Board`, graph IDs, and the graph node schema. Route the
-   existing fused `Engine::make_move` through these pieces behind the old
-   signature. No external contract change yet.
+1. **Group 2:** the `Tile` enum, the board trait over
+   `grid::Grid<Option<Tile>>`, kind-derived merge, graph IDs, and the
+   node-is-the-board schema. Route the existing fused `Engine::make_move`
+   through these pieces behind the old signature. No external contract change
+   yet.
 2. **Group 3:** rename `Edge::Move` to `Edge::Swipe`; bump `Engine::version`
    and gate the version before graph deserialization.
 3. **Group 4:** agent, seeded RNG, serialized agent state.
-4. **Group 5:** first-class `Game`/`Table`, `GameConfig`, `SpawnVariant`,
-   `SpawnContext`/`SwipeTrace`, the Single mode, opening spawn, and the engine
-   verbs.
-5. **Group 6:** the Threes spawn variant, deck, opposite-edge candidates,
-   rarity score, and the `split = 3` merge tests.
+4. **Group 5:** first-class `Game`/`Table`, `GameConfig`/`SpawnConfig`,
+   `SwipeTrace`, the Single mode, opening spawn, and the single `act` verb.
+5. **Group 6:** Threes spawning, deck, opposite-line candidates, rarity score,
+   and the kind-derived Threes merge tests.
 6. **Group 7:** the fairness policy and spawn-count rules.
 7. **Group 8:** Survival Race.
 8. **Group 9:** Crossfire.
@@ -861,6 +1100,12 @@ are internal until the bridge changes; group 10 exposes the new contract.
 
 ## Open Questions
 
+- **Persistence behind `handle`.** Commands are designed to survive in-process
+  objects: the eventual plan is a database behind `Engine::handle`, with
+  `Request`/`Response` as the wire format and `GetGame` reading persisted
+  state instead of a live map. Nothing in the surface assumes the engine is a
+  long-lived in-memory struct, but the storage split (what is a row, what is
+  the graph) is a later change.
 - Whether the fairness ledger should cap shortfall records or accumulate for
   the whole match. It does not change the design.
 - Whether Crossfire's default target strategy should be rotation or
