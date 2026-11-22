@@ -262,17 +262,21 @@ classDiagram
         <<enum>>
         CreateGame(GameConfig)
         Act(game, seat, action)
+        Candidates(game, seat)
         GetGame(GameId)
         GetGraph
+        Export
         Import(data)
     }
 
     class Response {
         <<enum>>
         Created(GameId)
-        Turn(game, TurnReport)
-        Game(serialized Game)
+        Turn(game, turn)
+        Candidates(Candidates)
+        Game(JSON)
         Graph(GraphData)
+        Export(JSON)
         Imported(ImportResult)
     }
 
@@ -323,7 +327,7 @@ classDiagram
     note for Deck "Threes runtime state, one deck per Game, cursor serializes with the game"
     note for Table "open: what else a slot stores (credit, player, last swipe), and whether last_swipe is per Game or per slot in Race/Crossfire"
     note for Game "one public entry point: act(seat, action) — swipe and place are Action constructors at the call site, not methods; seats/obligations/board are reads over the private Table; the mode wiring is private and is the only match on ModeState"
-    note for Engine "the whole surface is handle(request) -> Result<Response, EngineError>: commands mutate and record (CreateGame, Act, Import), queries read (GetGame returns the serialized Game with every slot, GetGraph the graph); the engine records TurnReports inside handle, so game and graph meet in exactly one place, and nothing here assumes a single board per game"
+    note for Engine "the whole surface is handle(request) -> Result<Response, EngineError>: commands mutate and record (CreateGame, Act, Import) and Export snapshots for persistence, queries read (Candidates, GetGame returns the serialized Game with every slot, GetGraph the graph); the engine records TurnReports inside handle, so game and graph meet in exactly one place, and nothing here assumes a single board per game"
 ```
 
 ### Tiles: a kind and a value
@@ -847,25 +851,31 @@ impl Engine {
 pub enum Request {
     CreateGame(GameConfig),
     Act { game: GameId, seat: SeatId, action: Action },
+    Candidates { game: GameId, seat: SeatId },
     GetGame(GameId),
     GetGraph,
+    Export,
     Import(data),
 }
 
 pub enum Response {
     Created(GameId),
     Turn { game: GameId, turn: TurnReport },
+    Candidates(Candidates),
     Game(String),   // the serialized Game: config, table with every slot, mode, history
     Graph(GraphData),
+    Export(String), // the serialized engine: version, graph, games, nonce
     Imported(ImportResult),
 }
 ```
 
 - **Commands mutate.** `CreateGame` and `Act` run the game and record the
   resulting transitions into the graph *inside* `handle` — the command is the
-  one place where game and graph meet. `Import` replaces wholesale.
+  one place where game and graph meet. `Import` replaces wholesale, `Export`
+  snapshots the engine for persistence.
 - **Queries read.** `GetGame` returns the serialized `Game`, table and every
-  slot included. There is no `GameState` DTO and no `active_board`: the
+  slot included; `Candidates` reports what a pending seat may do next. There
+  is no `GameState` DTO and no `active_board`: the
   frontend derives which board to render from the pending seat's slot.
 - **Everything is serializable.** Requests and responses are the wire
   format. The wasm bridge, the TUI, and a future network client all send the

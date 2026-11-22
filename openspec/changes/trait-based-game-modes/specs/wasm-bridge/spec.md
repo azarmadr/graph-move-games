@@ -2,127 +2,136 @@
 
 ### Requirement: create_game_with_config
 
-The system SHALL create a new game instance of the requested mode and spawn variant with custom board dimensions, merge threshold, and spawn configuration.
+The system SHALL create a new game instance from a single `GameConfig` (mode, rows, cols, players, spawn config, difficulty) sent as a `Request::CreateGame` over the WASM bridge.
 
 #### Scenario: Creating a game with a config
-- **WHEN** createGameWithConfig(createGame) is called with {config: {mode, rows, cols, players, merge, difficulty}, variant: {...}}
-- **THEN** the engine creates a game of the requested mode and variant whose boards start empty and resolves the opening spawn as its first action
-- **THEN** the engine returns GameState as a JSON string over the WASM bridge
+- **WHEN** `handle({CreateGame: {mode, rows, cols, players, spawn, difficulty}})` is called
+- **THEN** the engine creates a game of the requested mode whose boards start empty and resolves the opening spawn as its first action
+- **THEN** the response is `Response::Created(gameId)` serialized as a JSON string
 
-#### Scenario: The mode and variant default to single-player Classic
-- **WHEN** createGameWithConfig is called without a mode, threshold, or variant field
-- **THEN** the engine creates a single-player game with the Classic spawn variant under the threshold-2 merge
+#### Scenario: The config defaults to single-player Classic
+- **WHEN** `CreateGame` is called with default fields
+- **THEN** the engine creates a single-player game with the Classic spawn config and Classic tiles
 
 #### Scenario: Opening spawn values follow the configured weights
 - **WHEN** a Classic game is created with weights over several tile values
 - **THEN** the opening spawn's tile values are drawn according to those weights
 
 #### Scenario: Creating a Threes game
-- **WHEN** createGameWithConfig is called with a Threes variant
-- **THEN** the engine creates a game with a deck and boards played under the threshold-3 merge
+- **WHEN** `CreateGame` is called with `spawn: {Threes: {seed}}`
+- **THEN** the engine creates a game whose tiles carry the Threes kind and whose deck is shuffled from the seed
 - **THEN** the opening card is drawn from the deck
 
-#### Scenario: Mixing a mode and a variant
-- **WHEN** createGameWithConfig is called with mode = "single" and a Threes variant
-- **THEN** the engine creates a single-player game using Threes spawning and threshold-3 merging
-
-#### Scenario: An explicit threshold overrides the variant default
-- **WHEN** createGameWithConfig is called with a Classic variant and merge = 4
-- **THEN** the engine creates a game under the threshold-4 merge with Classic spawning
+#### Scenario: Mixing a mode and a spawn config
+- **WHEN** `CreateGame` is called with mode = Single and `spawn: {Threes: {seed}}`
+- **THEN** the engine creates a single-player game with Threes tiles and Threes spawning
 
 ### Requirement: make_move
 
-The system SHALL apply a swipe to a game instance and drive every obligation that becomes due and can be resolved without external input.
+The system SHALL apply an action on behalf of a seat through `Request::Act` and drive every obligation that becomes due and can be resolved without external input.
 
 #### Scenario: A valid swipe
-- **WHEN** makeMove(gameId, direction) is called with a valid gameId string and a direction ("Up"|"Down"|"Left"|"Right") that changes the board
-- **THEN** the engine applies the swipe under the game's merge threshold, records the resulting board node and Swipe edge in the DAG, and updates the game's last swipe trace
+- **WHEN** `Act { game, seat, action: {Swipe: direction} }` is called with a direction that changes the board
+- **THEN** the engine applies the swipe — merge derived from the tile kinds, no threshold argument — records the resulting board node and Swipe edge in the DAG, and updates the slot's last swipe trace
 - **THEN** the engine resolves every obligation that is now due and held by an automated agent — placements included — until a human obligation is pending
-- **THEN** the engine returns the resulting GameState as a JSON string over the WASM bridge
+- **THEN** the response is `Response::Turn { game, turn }` as a JSON string
+
+#### Scenario: A valid spawn placement
+- **WHEN** `Act { game, seat, action: {Place: cells} }` is called with positions the target slot's `SpawnRule` admits for the pending seat
+- **THEN** the engine sets exactly those cells, records the resulting board nodes and Spawn edges in the DAG, and updates the slot's spawn credit
+- **THEN** the response is `Response::Turn { game, turn }`
 
 #### Scenario: The returned score is derived
-- **WHEN** a move changes the board
-- **THEN** the returned score is computed from the board and its spawn credit by the game's spawn variant
+- **WHEN** a turn changes a board
+- **THEN** the score is computed from the board and its spawn credit by free functions over the spawn config
 - **THEN** no score delta is stored on the board or the slot
 
 #### Scenario: A human-held obligation is left pending
 - **WHEN** the next due obligation is held by a human seat
-- **THEN** the engine returns the state with that seat reported as pending
+- **THEN** the turn report reports that seat as pending
 - **THEN** no placement is made on that seat's behalf
 
 #### Scenario: An invalid swipe
-- **WHEN** makeMove is called with a direction that would not change the board under the game's threshold
+- **WHEN** `Act` is called with a swipe that would not change the board
 - **THEN** no node and no edge are created
 - **THEN** the game's boards, pending seats, and termination state are unchanged
 
+#### Scenario: A placement outside the admitted set is rejected
+- **WHEN** `Act` is called with a position outside the target slot's admitted spawn space
+- **THEN** the call is rejected, no node and no edge are created
+- **THEN** a Threes deck cursor does not advance
+
+#### Scenario: A spawn on a full slot is rejected
+- **WHEN** `Act` is called to place on a slot with no empty positions
+- **THEN** the call is rejected
+- **THEN** no node and no edge are created
+
+### Requirement: get_graph
+
+The system SHALL return the full canonical graph as `GraphData` (nodes: `BoardId` → `Board`, edges: `EdgeId` → `GraphEdge`) in response to `Request::GetGraph`.
+
+#### Scenario: Requesting the graph
+- **WHEN** `handle({GetGraph})` is called
+- **THEN** the engine returns `Response::Graph` carrying all boards and edges as a JSON string
+
 ### Requirement: export_graph
 
-The system SHALL export the entire engine state — graph, games, and every piece of live game state — as JSON for persistence or import.
+The system SHALL export the entire engine state — graph, games, and every piece of live game state — in response to `Request::Export`, for persistence or import.
 
 #### Scenario: Exporting engine state
-- **WHEN** exportGraph() is called
-- **THEN** the engine serializes its version, graph, games, and next_game_nonce as a JSON string and returns it to JS
-- **THEN** each game carries its config, spawn variant, deck cursor, spawn credit, agent state, obligations, and last swipe trace
-- **THEN** the graph carries each node's merge threshold
+- **WHEN** `handle({Export})` is called
+- **THEN** the engine returns `Response::Export` with its version, graph, games, and next_game_nonce as a JSON string
+- **THEN** each game carries its config, deck cursor, spawn credit, agent state, obligations, and last swipe trace
+- **THEN** each graph node carries the board itself — no rule or threshold field
 
 ### Requirement: import_graph
 
-The system SHALL replace the current engine state with imported engine data, rejecting payloads written by an incompatible engine version.
+The system SHALL replace the current engine state with imported engine data in response to `Request::Import`, rejecting payloads written by an incompatible engine version.
 
 #### Scenario: Importing a compatible payload
-- **WHEN** importGraph(jsonText) is called with a valid Engine JSON string carrying a supported version
-- **THEN** the engine deserializes the JSON, replaces the graph and games, and returns an ImportResult with success=true and a list of game states
-- **THEN** graph addressing is recomputed from each node's stored merge threshold and board content
+- **WHEN** `handle({Import: data})` is called with a valid engine JSON string carrying a supported version
+- **THEN** the engine deserializes the JSON, replaces the graph and games, and returns `Response::Imported` with success=true and the number of games imported
+- **THEN** graph addressing is recomputed from each board's content, tile kind included
 
 #### Scenario: Importing an incompatible payload
-- **WHEN** importGraph is called with a JSON string carrying an unsupported engine version
+- **WHEN** `Import` is called with a JSON string carrying an unsupported engine version
 - **THEN** the engine rejects the import before deserializing the graph
 - **THEN** the existing engine state is left unchanged
 
 #### Scenario: Importing a malformed payload
-- **WHEN** importGraph is called with a string that does not deserialize as engine state
+- **WHEN** `Import` is called with a string that does not deserialize as engine state
 - **THEN** the engine rejects the import
 - **THEN** the existing engine state is left unchanged
 
 ## ADDED Requirements
 
+### Requirement: command surface
+
+The system SHALL expose a single entry point `handle(request)` that accepts serializable `Request` values and returns `Response` values, and SHALL NOT expose per-operation gameplay functions (`create_game`, `make_move`, `apply_spawn`, `get_state`) alongside it.
+
+#### Scenario: Every operation is a request
+- **WHEN** the bridge is called for creation, action, candidates, state, graph, export, or import
+- **THEN** the call is expressed as one of `CreateGame`, `Act`, `Candidates`, `GetGame`, `GetGraph`, `Export`, `Import`
+- **THEN** the response is the matching `Response` variant, serialized as a JSON string
+
+#### Scenario: There is no GameState
+- **WHEN** `handle({GetGame: gameId})` is called
+- **THEN** the response carries the serialized `Game` — config, table with every slot and board, mode, and history
+- **THEN** the payload contains no `active_board` and no single-board assumption
+
 ### Requirement: candidates
 
-The system SHALL report the choices a pending seat may make next, derived from the boards in the seat's scope and the spawn variant.
+The system SHALL report the choices a pending seat may make next, in response to `Request::Candidates { game, seat }`.
 
 #### Scenario: Querying candidates for a swipe seat
-- **WHEN** candidates(gameId, seat) is called for a seat that owes a swipe
-- **THEN** the reported choices are the valid swipe directions of the board in that seat's scope under the game's threshold
+- **WHEN** `Candidates` is called for a seat that owes a swipe
+- **THEN** the reported choices are the valid swipe directions of the board in that seat's scope, derived from the tiles
 
 #### Scenario: Querying candidates for a placement seat
-- **WHEN** candidates(gameId, seat) is called for a seat that owes a placement
-- **THEN** the reported positions are the spawn variant's candidate set for the boards in that seat's scope
-- **THEN** a Threes candidate set is restricted to the opposite edge of the target's last swipe, and a Classic candidate set is every empty position
+- **WHEN** `Candidates` is called for a seat that owes a placement
+- **THEN** the reported positions are the target slot's `spawn_space()` narrowed by its `SpawnRule`
+- **THEN** an `OppositeLine` rule admits only empty cells on the line opposite the last swipe; an `AnyEmpty` rule admits every empty cell
 
 #### Scenario: A seat with no pending obligation reports no candidates
-- **WHEN** candidates is called for a seat with no unresolved obligation
+- **WHEN** `Candidates` is called for a seat with no unresolved obligation
 - **THEN** the reported choice set is empty
-
-### Requirement: apply_spawn
-
-The system SHALL place a spawn on a game instance on behalf of the human-held seat that owes it, admitting only placements the variant's candidate set allows.
-
-#### Scenario: Placing a spawn
-- **WHEN** applySpawn(gameId, seat, cells) is called with positions the variant's candidate set admits for the pending seat
-- **THEN** the engine sets exactly those cells on the resulting boards, records the resulting board nodes and Spawn edges in the DAG, updates the board's spawn credit and last swipe state, and returns the new GameState as a JSON string
-- **THEN** the reported score is derived from the resulting boards and spawn credit
-
-#### Scenario: A placement outside the candidate set is rejected
-- **WHEN** applySpawn is called with a position the variant's candidate set does not admit
-- **THEN** the call is rejected
-- **THEN** no node and no edge are created
-
-#### Scenario: A spawn on a full board is rejected
-- **WHEN** applySpawn is called with a game whose board has no empty positions
-- **THEN** the call is rejected
-- **THEN** no node and no edge are created
-
-#### Scenario: The deck advances only on a successful Threes spawn
-- **WHEN** a Threes spawn is rejected
-- **THEN** the deck cursor does not advance
-- **THEN** the next successful spawn draws the same card
