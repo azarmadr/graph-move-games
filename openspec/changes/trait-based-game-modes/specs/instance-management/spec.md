@@ -2,7 +2,7 @@
 
 ### Requirement: create_game_with_config
 
-The system SHALL create a new game instance from a single `GameConfig` covering board dimensions, mode, players, spawn config, and difficulty.
+The system SHALL create a new game instance from a single `GameConfig` covering board dimensions, mode, players, spawn config, placement rule, and difficulty.
 
 #### Scenario: Starting a new game
 - **WHEN** a `CreateGame` request is accepted with valid dimensions
@@ -18,7 +18,7 @@ The system SHALL create a new game instance from a single `GameConfig` covering 
 - **WHEN** `CreateGame` is called with a mode and a spawn config
 - **THEN** the new game uses that mode's seating and spawn scope
 - **THEN** its spawn config supplies values, count, and score formula
-- **THEN** omitting them creates a single-player Classic game
+- **THEN** omitting them creates a single-player Classic game with the `AnyEmpty` placement rule
 
 #### Scenario: The opening spawn follows the spawn config
 - **WHEN** `CreateGame` is called repeatedly with the same dimensions and spawn config
@@ -100,15 +100,16 @@ No cell is pre-seeded, and no starting tile is special-cased: every tile, includ
 
 ### Requirement: A creation payload is one config with explicit enum variants
 
-The system SHALL accept creation input as a single `GameConfig` whose mode and spawn config are serialized enum variants, so a mode and a spawn config are chosen independently within one payload.
+The system SHALL accept creation input as a single `GameConfig` whose mode and spawn config are serialized enum variants and whose `placement` names a `SpawnRule`, so a mode, a spawn config, and a placement rule are chosen independently within one payload.
 
 #### Scenario: A Classic single-player payload
-- **WHEN** a payload names `"mode": "Single"` and `"spawn": {"Classic": {"weights": {...}, "count": {"Fixed": 1}}}`
+- **WHEN** a payload names `"mode": "Single"`, `"spawn": {"Classic": {"weights": {...}, "count": {"Fixed": 1}}}`, and `"placement": "AnyEmpty"`
 - **THEN** the engine builds a single-player game with weighted Classic spawning
 
 #### Scenario: A Threes single-player payload
-- **WHEN** a payload names `"mode": "Single"` and `"spawn": {"Threes": {"seed": 42}}`
+- **WHEN** a payload names `"mode": "Single"`, `"spawn": {"Threes": {"seed": 42}}`, and `"placement": "OppositeLine"`
 - **THEN** the engine builds a single-player game with a shuffled Threes deck
+- **THEN** every slot's rule is `OppositeLine`, copied from the payload
 
 #### Scenario: A multiplayer payload
 - **WHEN** a payload names `"mode": {"Race": {"shared_spawner": true}}` with players = 3

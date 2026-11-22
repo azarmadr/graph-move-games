@@ -114,7 +114,7 @@ be placed, in a stable order.
 
 Tile values are not the board's business: the spawn config supplies them.
 The reported set is the full empty set; a slot's `SpawnRule` narrows it when
-a mode needs the opposite line only.
+the game config's placement rule is `OppositeLine`.
 
 #### Scenario: Spawn positions are empty cells
 - **WHEN** a board's spawn space is queried

@@ -32,7 +32,7 @@
 ## 5. First-class `Game`, `Table`, config, spawn config, Single mode, command surface
 
 - [ ] 5.1 Define `Game`, `Table`, `Seat`, `SeatId`, `BoardSlot { board, rule }`, `SpawnRule::{AnyEmpty, OppositeLine}`, `Obligation`, `Candidates`, `TurnReport`, and private `ModeState`.
-- [ ] 5.2 Define `GameConfig`, `ModeConfig`, `SpawnConfig::{Classic, Threes}`, `SpawnCount`, and `Difficulty` as one creation payload — no `CreateGame` wrapper, no `VariantConfig`, no merge field.
+- [ ] 5.2 Define `GameConfig`, `ModeConfig`, `SpawnConfig::{Classic, Threes}`, `SpawnCount`, `SpawnRule`, and `Difficulty` as one creation payload — no `CreateGame` wrapper, no `VariantConfig`, no merge field. `GameConfig::placement` is copied onto each slot as its rule at creation.
 - [ ] 5.3 Define the spawn-side free functions over `SpawnConfig` — `spawn_count`, `draw_values`, `spawn_credit`, `score` — plus `Deck` (one per game) and `SwipeTrace`. Spawn config is data only: no methods, no swipe callback, no `after_swipe`; placement narrowing uses the slot's `SpawnRule`.
 - [ ] 5.4 Implement `Single` as the scope-1 mode wiring. Creation inserts an empty board and resolves an opening spawn as the first action; no seeded tile.
 - [ ] 5.5 Implement obligation resolution with the `Immediate | EndOfRound` option, the round gate, and exclusion of seats whose scope has no live slot.

@@ -64,14 +64,14 @@ The default strategy is rotation: a per-player cursor advances cyclically over t
 
 The system SHALL let the spawning player select a position from the target slot's admitted spawn space — `spawn_space()` narrowed by that slot's `SpawnRule` — drawing the tile value from the game's spawn config.
 
-For the Classic spawn config the rule admits every empty position of the target board. For the Threes spawn config it admits the opposite-line cells, in the lines the target board's last swipe changed; a target with no last swipe admits every empty position. No position on any other board constrains the choice.
+With `placement: AnyEmpty` the rule admits every empty position of the target board. With `placement: OppositeLine` it admits the opposite-line cells, in the lines the target board's last swipe changed; a target with no last swipe admits every empty position. No position on any other board constrains the choice.
 
 #### Scenario: Any empty position may be chosen under Classic spawning
 - **WHEN** a Classic spawn targets a board that has at least one empty position
 - **THEN** the player may select any of the target board's empty positions
 
-#### Scenario: Threes spawning follows the target's last swipe
-- **WHEN** a Threes spawn targets a board that has a last swipe trace
+#### Scenario: Opposite-line placement follows the target's last swipe
+- **WHEN** a spawn targets a board that has a last swipe trace and the game's placement rule is `OppositeLine`
 - **THEN** the player may select only opposite-line cells in the lines that swipe changed
 
 #### Scenario: An occupied position is rejected

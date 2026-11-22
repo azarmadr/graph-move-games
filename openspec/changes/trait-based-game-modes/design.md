@@ -32,7 +32,7 @@ solution after the first implementation pass was discarded.
   behaviour derives from the tile instead of a separate rule value.
 - Make spawning an explicit, spawn-only config that owns values, count, and the
   score formula, and that never reacts to a swipe. Placement policy is the
-  slot's `rule`, not the config's.
+  game config's `placement` rule, stored on each slot.
 - Derive score from the board and the spawn record instead of storing a score
   or reporting score deltas.
 - Make `Game` and `Table` first-class, with config and spawn config shared by
@@ -62,7 +62,8 @@ Every mode is the same three-stage pipeline:
      tile kind           geometry            values
      (on the tile)        content            count
                                               score credit
-                                              placement <- slot.rule
+                                              placement <- GameConfig
+                                                        -> slot.rule
 ```
 
 - **Swipe** is a board action. Whether two tiles merge is decided by the kind
@@ -72,8 +73,9 @@ Every mode is the same three-stage pipeline:
   scoring, seats, or modes.
 - **Spawn** is a spawn-only config. It owns the value source, the count, and
   the score formula. It is shared by every mode.
-- **Placement** is not the config's job. The slot's `rule` says whether a spawn
-  may use any empty cell or only the line opposite the last swipe.
+- **Placement** is part of the game config. `GameConfig::placement` says
+  whether a spawn may use any empty cell or only the line opposite the last
+  swipe; each slot stores it at creation.
 - **Score** is not a stage and not stored. It is a function of the board and
   the spawn record, supplied by the spawn config.
 
@@ -144,6 +146,7 @@ classDiagram
         +cols u8
         +players u8
         +spawn SpawnConfig
+        +placement SpawnRule
         +difficulty Difficulty
     }
 
@@ -322,7 +325,7 @@ classDiagram
     note for Board "grid::Grid<Option<Tile>>; None is an empty cell, no zero-tile sentinel"
     note for BoardGame "no rule argument: the tiles answer validity; no id method, identity is a graph concern"
     note for BoardSlot "the settled pair is (board, rule)"
-    note for SpawnRule "placement policy: AnyEmpty offers every empty cell, OppositeLine narrows to the line opposite the last swipe; type name is a proposal"
+    note for SpawnRule "placement policy: AnyEmpty offers every empty cell, OppositeLine narrows to the line opposite the last swipe; named by GameConfig::placement and copied onto each slot at creation"
     note for SpawnConfig "data only: weights/count or seed; value drawing and the score formula are free functions over it, not methods"
     note for Deck "Threes runtime state, one deck per Game, cursor serializes with the game"
     note for Table "open: what else a slot stores (credit, player, last swipe), and whether last_swipe is per Game or per slot in Race/Crossfire"
@@ -672,6 +675,7 @@ pub struct GameConfig {
     pub cols: u8,
     pub players: u8,
     pub spawn: SpawnConfig,
+    pub placement: SpawnRule,
     pub difficulty: Difficulty,
 }
 
@@ -693,7 +697,8 @@ pub enum SpawnCount {
 ```
 
 At creation Classic keeps weights and count; Threes shuffles a deck from the
-seed. `Game` stores the resolved `GameConfig` and the live deck.
+seed; `placement` is copied onto every slot as its `rule`. `Game` stores the
+resolved `GameConfig` and the live deck.
 
 A creation payload, with the enum variants spelled out:
 
@@ -706,6 +711,7 @@ A creation payload, with the enum variants spelled out:
   "spawn": {
     "Classic": { "weights": { "2": 9, "4": 1 }, "count": { "Fixed": 1 } }
   },
+  "placement": "AnyEmpty",
   "difficulty": 1
 }
 ```
@@ -728,6 +734,7 @@ The engine serialization schema is:
         "cols": 4,
         "players": 1,
         "spawn": { "Threes": { "seed": 42 } },
+        "placement": "OppositeLine",
         "difficulty": 1
       },
       "deck": { "cards": [1, 2, 3], "cursor": 0 },
@@ -969,7 +976,8 @@ would leak a rule value into the board and the graph.
 The spawn config answers what is spawned — values, count, score formula — as
 an enum of data plus free functions over it. It has no methods, no swipe
 method, no `after_swipe`, and no mode knowledge. The slot's `SpawnRule` owns
-placement; the game narrows `spawn_space()` with it and reads the `SwipeTrace`
+placement — copied from `GameConfig::placement` at creation — and the game
+narrows `spawn_space()` with it and reads the `SwipeTrace`
 when a spawn is due.
 
 ### D6. Scoring is derived

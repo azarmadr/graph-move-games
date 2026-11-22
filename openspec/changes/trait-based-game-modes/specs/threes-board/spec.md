@@ -64,17 +64,18 @@ a restored save continues the same sequence.
 
 ### Requirement: Threes placement enters from the opposite line
 
-The system SHALL, after a Threes swipe, restrict the spawn candidate set to
-empty cells on the line opposite the swipe direction, in the lines the swipe
-actually changed.
+The system SHALL, after a swipe, restrict the spawn candidate set to empty
+cells on the line opposite the swipe direction, in the lines the swipe
+actually changed, whenever the game's placement rule is `OppositeLine` — the
+rule a Threes game is created with.
 
 The board SHALL still report every empty position. The restriction is the
-target slot's `SpawnRule` (`OppositeLine`) narrowing `spawn_space()` with the
-game's swipe trace; neither the board nor the spawn config records swipe
-state.
+target slot's `SpawnRule` (`GameConfig::placement`, copied onto the slot at
+creation) narrowing `spawn_space()` with the game's swipe trace; neither the
+board nor the spawn config records swipe state.
 
 #### Scenario: Only the opposite line is offered
-- **WHEN** the player swipes left and the Threes candidate set is queried
+- **WHEN** a game with `placement: OppositeLine` swipes left and the candidate set is queried
 - **THEN** every offered position lies on the right edge
 - **THEN** every offered position lies in a row the swipe changed
 
@@ -121,12 +122,13 @@ board, not stored on the board and not reported as an action delta.
 The system SHALL select Threes as a spawn config on any game mode, and SHALL
 NOT create a separate Threes game mode or a separate Threes board type.
 
-The spawn config SHALL supply the seed for the deck, the opposite-line
-placement rule, and the rarity formula; its tiles carry the Threes kind. The
-mode SHALL supply only its seating, obligations, and spawn scope.
+The spawn config SHALL supply the seed for the deck and the rarity formula;
+its tiles carry the Threes kind. The placement rule comes from the game
+config's `placement` field. The mode SHALL supply only its seating,
+obligations, and spawn scope.
 
 #### Scenario: A Threes single-player game
-- **WHEN** a single-player game is created with the Threes spawn config
+- **WHEN** a single-player game is created with the Threes spawn config and `placement: OppositeLine`
 - **THEN** its tiles carry the Threes kind, so merges follow the Threes rule
 - **THEN** its deck is shuffled from the seed and placements follow the opposite-line rule
 - **THEN** its seating and opening spawn are the single-player mode's

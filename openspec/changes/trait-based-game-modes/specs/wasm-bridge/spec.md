@@ -2,16 +2,16 @@
 
 ### Requirement: create_game_with_config
 
-The system SHALL create a new game instance from a single `GameConfig` (mode, rows, cols, players, spawn config, difficulty) sent as a `Request::CreateGame` over the WASM bridge.
+The system SHALL create a new game instance from a single `GameConfig` (mode, rows, cols, players, spawn config, placement rule, difficulty) sent as a `Request::CreateGame` over the WASM bridge.
 
 #### Scenario: Creating a game with a config
-- **WHEN** `handle({CreateGame: {mode, rows, cols, players, spawn, difficulty}})` is called
+- **WHEN** `handle({CreateGame: {mode, rows, cols, players, spawn, placement, difficulty}})` is called
 - **THEN** the engine creates a game of the requested mode whose boards start empty and resolves the opening spawn as its first action
 - **THEN** the response is `Response::Created(gameId)` serialized as a JSON string
 
 #### Scenario: The config defaults to single-player Classic
 - **WHEN** `CreateGame` is called with default fields
-- **THEN** the engine creates a single-player game with the Classic spawn config and Classic tiles
+- **THEN** the engine creates a single-player game with the Classic spawn config, Classic tiles, and the `AnyEmpty` placement rule
 
 #### Scenario: Opening spawn values follow the configured weights
 - **WHEN** a Classic game is created with weights over several tile values
