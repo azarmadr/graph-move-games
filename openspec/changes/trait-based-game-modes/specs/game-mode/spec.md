@@ -10,14 +10,14 @@ single-player path.
 ### Requirement: The game is one first-class structure
 
 The system SHALL represent a match as one concrete game value that owns its
-table, configuration, spawn variant, and mode wiring.
+table, configuration, spawn config, and mode wiring.
 
 The system SHALL NOT require a separate gameplay trait, a generic game wrapper,
 or a mode-tagged enum at the storage boundary.
 
 #### Scenario: One game value holds the match
 - **WHEN** a match is inspected
-- **THEN** it owns its table, config, spawn variant, history, and last swipe
+- **THEN** it owns its table, config, mode wiring, and history
 - **THEN** its mode-specific state is private to the game
 
 #### Scenario: Adding a mode does not add a public abstraction
@@ -31,14 +31,14 @@ The system SHALL model the match table as a first-class value containing the
 board slots, seats, open obligations, agents, the round, and the seats that
 have acted in the round.
 
-Configuration and the spawn variant SHALL live on the game, not on a mode, so
-every mode receives the same dimensions, merge threshold, value source, and
-spawn count.
+Configuration and the spawn config SHALL live on the game, not on a mode, so
+every mode receives the same dimensions, players, value source, and spawn
+count.
 
 #### Scenario: Every mode receives the shared config
 - **WHEN** any mode is created
-- **THEN** its game holds one config and one spawn variant
-- **THEN** no mode keeps a second copy of dimensions, merge, deck, weights, or count
+- **THEN** its game holds one config carrying the spawn config
+- **THEN** no mode keeps a second copy of dimensions, deck, weights, or count
 
 #### Scenario: Mode state is only what differs
 - **WHEN** a Race and a Crossfire are compared
@@ -74,10 +74,10 @@ The system SHALL address the boards a match operates on by identifiers local to
 that match, distinct from the content-addressed identifiers of the graph store.
 
 A board slot identifies a position within a match; the content-addressed
-identifier identifies board content and its merge threshold wherever it occurs.
+identifier identifies board content, tile kind included, wherever it occurs.
 
 #### Scenario: Two slots may hold the same board content
-- **WHEN** two board slots currently hold boards with identical content and threshold
+- **WHEN** two board slots currently hold boards with identical content
 - **THEN** the slots remain distinguishable from one another
 - **THEN** both resolve to the same content-addressed identifier
 
