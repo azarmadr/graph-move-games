@@ -4,16 +4,16 @@
 - [x] 1.2 Fix `Board::valid_moves` (`board/mod.rs` ~225, ~243): it never reported `Right` or `Down` and could emit duplicates. Also fixed `merge_line`'s swapped row/column length, which panicked on non-square boards, and replaced the broken line helpers with a correct in-place scan (no board clone, no per-line allocation) that detects slide-then-merge.
 - [x] 1.3 Add the `is_terminated` equivalence test (`no swipes` ⟺ `terminated`) and confirm it passes before and after 1.2, so the fix is observed rather than assumed.
 
-## 2. Grid, merge threshold, board trait, concrete board, graph IDs
+## 2. Tile kind, Geometry, board trait, concrete board, graph IDs
 
-- [ ] 2.1 Add a `grid` module: `Grid<T>` trait (rows, cols, get, set; provided positions, indexed iteration, empties, line, slide, is_empty, is_full) and `DenseGrid<T>` storing rows, cols, and `Vec<Option<T>>`. Remove the external `grid` dependency and update test helpers that use `grid::grid![...]`.
-- [ ] 2.2 Define `MergeRule { split }` with `CLASSIC = 2`, `THREES = 3`, and `merge(a, b)`. Below the split, merge different tiles only when the sum is at most the split; at or above it, merge equal tiles only. Test splits 2, 3, and 4 plus no-double-merge in one swipe.
-- [ ] 2.3 Define the board trait (`BoardGame`), `Action::{Swipe, Place}`, `SpawnSpace`, and `ActionError`. The trait has only `valid_swipes(merge)`, `spawn_space`, `apply(action, merge)`, and `is_terminal(merge)`; no `id`, no score, no RNG.
-- [ ] 2.4 Replace `Board { tiles: Grid<u32> }` with concrete `Board { grid: DenseGrid<u32> }` and implement the board trait. Route slide/merge through `Grid::slide` and `MergeRule`, and make `apply` pure: a swipe returns the merged board, a placement sets exactly the given cells.
+- [ ] 2.1 Add the `Tile` enum `Classic(u32) | Threes(u32)` and the `Geometry` trait (rows, cols, get, set; provided positions, empties, line, slide, is_empty, is_full). Keep the external `grid` crate for storage and keep the in-repo `grid` module holding `Pos`; there is no `DenseGrid`.
+- [ ] 2.2 Implement kind-derived merge: `Classic` merges equal tiles; `Threes` merges different tiles below 3 only when their sum is at most 3 and equal tiles at or above 3. No `MergeRule`, no threshold parameter anywhere. Test both kinds plus no-double-merge in one swipe.
+- [ ] 2.3 Define the board trait (`BoardGame`), `Action::{Swipe, Place}`, `SpawnSpace`, and `ActionError`. The trait has only `valid_swipes()`, `spawn_space()`, `apply(action)`, and `is_terminal()` — no rule argument, no `id`, no score, no RNG.
+- [ ] 2.4 Replace `Board { tiles: Grid<u32> }` with `Board { grid: grid::Grid<Option<Tile>> }` and implement `Geometry` and `BoardGame` for it. Route slide/merge through `Geometry::slide` and the tile kind, and make `apply` pure: a swipe returns the merged board, a placement sets exactly the given cells.
 - [ ] 2.5 Split `Board::sample_spawn` into a board-side placement (`apply(Place(cells))`) and a caller-side sampler. The board draws from no random source. Keep the existing thread-local sampler alive temporarily behind the caller until group 4 replaces it with an agent-owned RNG.
-- [ ] 2.6 Add `graph/ids.rs` with `BoardId`, `EdgeId`, and `GameId`; `BoardId` hashes the merge split plus board content. Add `BoardNode { merge, board }` and rewrite `GraphStore` as explicit `nodes: HashMap<BoardId, BoardNode>` and `edges: HashMap<EdgeId, GraphEdge>`, with no hidden petgraph index. Port `crates/wasm` and `crates/merge-cli` to the explicit maps.
-- [ ] 2.7 Route the fused `Engine::make_move` through the new pieces while keeping its external signature and single-board contract. Record the merge threshold on each inserted node and stop storing or reporting a score on the board.
-- [ ] 2.8 Tests: grid operations are rule-agnostic; `apply` is pure for identical inputs; `spawn_space` is stable and empty-only; swipe availability and termination agree under a threshold; a placement changes exactly the named cells; identical cells under different splits yield different `BoardId`s; the graph serializes and restores as explicit node/edge maps.
+- [ ] 2.6 Add `graph/ids.rs` with `BoardId`, `EdgeId`, and `GameId`; `BoardId` hashes board content with the tile kind included (`impl From<&Board> for BoardId`). The graph node is the board itself — no `BoardNode`, no rule field. Rewrite `GraphStore` as explicit `nodes: HashMap<BoardId, Board>` and `edges: HashMap<EdgeId, GraphEdge>`, with no hidden petgraph index. Port `crates/wasm` and `crates/merge-cli` to the explicit maps.
+- [ ] 2.7 Route the fused `Engine::make_move` through the new pieces while keeping its external signature and single-board contract. Stop storing or reporting a score on the board.
+- [ ] 2.8 Tests: geometry operations are rule-agnostic; `apply` is pure for identical inputs; `spawn_space` is stable and empty-only; swipe availability and termination agree; a placement changes exactly the named cells; identical cells with different tile kinds yield different `BoardId`s; the graph serializes and restores as explicit node/edge maps.
 
 ## 3. Rename `Edge::Move` → `Edge::Swipe`
 
@@ -29,29 +29,29 @@
 - [ ] 4.3 Serialize agent state with the game; add an export/import round-trip test asserting the stream resumes at the same draw.
 - [ ] 4.4 Carry agent state through `crates/merge-cli` so merged exports do not silently drop it.
 
-## 5. First-class `Game`, `Table`, config, spawn variant, Single mode
+## 5. First-class `Game`, `Table`, config, spawn config, Single mode, command surface
 
-- [ ] 5.1 Define `Game`, `Table`, `Slot`, `Seat`, `SeatId`, `BoardSlot`, `PlayerId`, `Obligation`, `ActionKind`, `Candidates`, `TurnReport`, and private `ModeState`.
-- [ ] 5.2 Define `CreateGame`, `GameConfig`, `ModeConfig`, `VariantConfig`, `SpawnCount`, and `Difficulty`; resolve the merge threshold from an explicit value or the variant's default.
-- [ ] 5.3 Define `SpawnVariant::{Classic, Threes}` with `ClassicSpawn`, `SpawnContext`, and `SwipeTrace`; expose `candidates`, `count`, `values(rng)`, `spawn_credit`, `score`, and `default_merge`. Keep the trait spawn-only: no swipe method and no `after_swipe`.
+- [ ] 5.1 Define `Game`, `Table`, `Seat`, `SeatId`, `BoardSlot { board, rule }`, `SpawnRule::{AnyEmpty, OppositeLine}`, `Obligation`, `Candidates`, `TurnReport`, and private `ModeState`.
+- [ ] 5.2 Define `GameConfig`, `ModeConfig`, `SpawnConfig::{Classic, Threes}`, `SpawnCount`, and `Difficulty` as one creation payload — no `CreateGame` wrapper, no `VariantConfig`, no merge field.
+- [ ] 5.3 Define the spawn-side free functions over `SpawnConfig` — `spawn_count`, `draw_values`, `spawn_credit`, `score` — plus `Deck` (one per game) and `SwipeTrace`. Spawn config is data only: no methods, no swipe callback, no `after_swipe`; placement narrowing uses the slot's `SpawnRule`.
 - [ ] 5.4 Implement `Single` as the scope-1 mode wiring. Creation inserts an empty board and resolves an opening spawn as the first action; no seeded tile.
 - [ ] 5.5 Implement obligation resolution with the `Immediate | EndOfRound` option, the round gate, and exclusion of seats whose scope has no live slot.
-- [ ] 5.6 Make `Engine` store `Game`, expose `swipe`, `place`, and `candidates`, append each action to `history`, and record `TurnReport` transitions into the graph. `Game` owns the last swipe trace and passes it to the variant at spawn time.
-- [ ] 5.7 Tests: single-player equals the composition at one slot; history round-trips; candidates derive from `valid_swipes`/`spawn_space`; `last_swipe` survives export/import; score is derived and never stored.
+- [ ] 5.6 Define `Request`/`Response` and `Engine::handle` as the only engine entry point: `CreateGame`, `Act`, `Candidates`, `GetGame`, `GetGraph`, `Export`, `Import`. Commands record each `TurnReport`'s transitions into the graph inside `handle`; there is no `GameState`. Append each action to `history`.
+- [ ] 5.7 Tests: single-player equals the composition at one slot; history round-trips; candidates derive from `valid_swipes`/`spawn_space`; last-swipe trace and deck survive export/import; score is derived and never stored; `handle` rejects an invalid swipe without touching the graph.
 
-## 6. Threes spawn variant and threshold-3 merge
+## 6. Threes spawn config and kind-derived Threes merge
 
-- [ ] 6.1 Test the threshold-3 merge through `MergeRule::merge`: `1+2=3`, `3+3=6`, `6+6=12`, no `1+1`, no `2+2`, and no double merge in one swipe.
-- [ ] 6.2 Define `ThreesSpawn`, `Deck`, and deck shuffling from the creation seed; the deck and cursor serialize with the game.
-- [ ] 6.3 Restrict post-swipe Threes candidates to empty cells on the edge opposite the swipe direction, in the lines the swipe changed. An opening spawn has no trace and admits every empty cell.
-- [ ] 6.4 Implement Threes rarity scoring: `0` for tiles below 3, `3^(k+1)` for `3·2^k`. The variant computes it from the board; nothing stores it.
-- [ ] 6.5 Ensure the Threes variant composes with any mode and any threshold; exports/imports preserve deck order and cursor.
-- [ ] 6.6 Tests: every merge case, deck order survives export/import, edge restriction, rarity totals, and the Classic/Threes cross combinations under Single and a multiplayer mode.
+- [ ] 6.1 Test the Threes merge through the tile kind: `1+2=3`, `3+3=6`, `6+6=12`, no `1+1`, no `2+2`, and no double merge in one swipe.
+- [ ] 6.2 Define the Threes deck shuffling from the creation seed; one deck per game, and the deck and cursor serialize with the game.
+- [ ] 6.3 Restrict post-swipe Threes candidates to empty cells on the line opposite the swipe direction, in the lines the swipe changed, via the slot's `OppositeLine` rule narrowing `spawn_space()`. An opening spawn has no trace and admits every empty cell.
+- [ ] 6.4 Implement Threes rarity scoring as a free function over the spawn config: `0` for tiles below 3, `3^(k+1)` for `3·2^k`. Nothing stores the score.
+- [ ] 6.5 Ensure Threes composes with any mode; exports/imports preserve deck order and cursor.
+- [ ] 6.6 Tests: every merge case, deck order survives export/import, line restriction, rarity totals, and the Classic/Threes cross combinations under Single and a multiplayer mode.
 
 ## 7. `SpawnPolicy`, fairness ladder, spawn count
 
 - [ ] 7.1 Define `SpawnPolicy`, `Shortfall`, and `Divergence`.
-- [ ] 7.2 Implement the fairness ladder over **fillable** slots only (intersection → cluster → independent), starting from the variant's candidate sets.
+- [ ] 7.2 Implement the fairness ladder over **fillable** slots only (intersection → cluster → independent), starting from each board's `spawn_space()` narrowed by its slot's `SpawnRule`.
 - [ ] 7.3 Implement the no-skip ledger: a fillable slot always receives a placement; an unfillable slot is excluded and rejoins when fillable.
 - [ ] 7.4 Implement Classic count rules: fixed, and `ceil(ln(empties))`, clamped to the slot's empties and never below one for a fillable slot. A Threes spawn always places one card.
 - [ ] 7.5 Tests: the ladder partitions the scope, no fillable slot is skipped, and counts are monotonic in empties.
@@ -72,17 +72,17 @@
 
 ## 10. WASM bridge and frontend
 
-- [ ] 10.1 Add the `candidates` query so the UI asks for the next choice rather than enumerating moves.
-- [ ] 10.2 Make `makeMove` apply the swipe and then drive every automated obligation that becomes due; leave human-held obligations pending.
-- [ ] 10.3 Validate a human `applySpawn` against the candidate set; reject positions outside it, reject spawns on a full board, and do not advance the deck on rejection.
-- [ ] 10.4 Change `createGameWithConfig` to take `{config, variant}`, with `mode`, `merge`, and variant defaults for single-player Classic.
-- [ ] 10.5 Frontend: render the pending seat explicitly, drive input from `candidates`, and key the edge legend/inspector on `Swipe`.
+- [ ] 10.1 Expose `handle(request) -> response` as the single bridge entry point; drop the per-operation gameplay exports (`create_game`, `make_move`, `apply_spawn`, `get_state`).
+- [ ] 10.2 `Act` applies the swipe (or spawn) and then drives every automated obligation that becomes due; leave human-held obligations pending in the `TurnReport`.
+- [ ] 10.3 Validate a human `Place` against the admitted spawn space; reject positions outside it, reject spawns on a full slot, and do not advance the deck on rejection.
+- [ ] 10.4 `CreateGame` takes the single `GameConfig` shape with `mode` and `spawn` defaults for single-player Classic.
+- [ ] 10.5 Frontend: render the pending seat explicitly and derive the shown board from the pending seat's slot (no `active_board`); drive input from `Candidates`; key the edge legend/inspector on `Swipe`.
 - [ ] 10.6 Tests: bridge contract for valid/invalid swipes and spawns, pending-state rendering, a Threes game created through the bridge, and a derived score in the returned state.
 
 ## 11. Port the consumers
 
-- [ ] 11.1 Port `crates/tui`'s game loop from the fused `Engine::make_move` to the game-facing `swipe`/`place`/`candidates` API.
-- [ ] 11.2 Update `crates/merge-cli` to carry config, variant, agents, obligations, deck, credit, and last swipe through merge/rebuild.
+- [ ] 11.1 Port `crates/tui`'s game loop from the fused `Engine::make_move` to `Engine::handle` (`Act`, `Candidates`, `GetGame`).
+- [ ] 11.2 Update `crates/merge-cli` to carry config, deck, agents, obligations, credit, and last swipe through merge/rebuild.
 - [ ] 11.3 Verify no per-game state is dropped from merged exports.
 
 ## 12. Verification
