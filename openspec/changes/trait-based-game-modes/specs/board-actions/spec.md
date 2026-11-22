@@ -1,82 +1,80 @@
 ## Purpose
 
-Defines the per-board contract: a board is a grid of natural numeric tiles, a
-merge threshold supplied by the game, and the board-level actions of swiping
-and placing. A board reports what exists, never what is due. It holds no
-rule value, no game mode, no seat, no score, and no random source.
+Defines the per-board contract: a board is a grid of tiles that carry their
+own kind, and the board-level actions of swiping and placing. A board reports
+what exists, never what is due. It holds no rule value, no game mode, no
+seat, no score, and no random source.
 
 ## ADDED Requirements
 
 ### Requirement: A board is content and geometry only
 
-The system SHALL represent a board as a grid of natural-number tiles with no
-embedded merge rule, no game mode, no spawn policy, no score, and no random
-source.
+The system SHALL represent a board as `grid::Grid<Option<Tile>>` where `Tile`
+is `Classic(u32) | Threes(u32)`, with no embedded merge rule, no game mode,
+no spawn policy, no score, and no random source.
 
-The merge threshold SHALL be supplied by the caller for every operation whose
-result depends on it. The board SHALL remain a single concrete numeric value
-that the graph can store, compare, hash, and serialize.
+The tile kind SHALL decide merge behaviour; no threshold or rule value is
+supplied by the caller. The board SHALL remain a single concrete value that
+the graph can store, compare, hash, and serialize.
 
 #### Scenario: The board carries no rule
 - **WHEN** a board is inspected
-- **THEN** it contains only its dimensions and occupied cells
+- **THEN** it contains only its dimensions and occupied cells, each cell's tile carrying its kind
 - **THEN** it contains no rule, threshold, deck, spawn configuration, score, or mode
 
-#### Scenario: The same board plays under two thresholds
-- **WHEN** the same board value is swiped with two different merge thresholds
-- **THEN** each call uses the threshold it was given
-- **THEN** the board value itself is unchanged by either call
+#### Scenario: The kind travels with the content
+- **WHEN** the same cell values carrying different tile kinds are compared
+- **THEN** they are different board contents with different graph addresses
+- **THEN** no call site passes a kind or threshold into a board operation
 
-### Requirement: The grid is a separate geometry contract
+### Requirement: Geometry is a separate contract
 
-The system SHALL provide a grid abstraction that owns positions, dimensions,
+The system SHALL provide a `Geometry` trait that owns positions, dimensions,
 line iteration, emptiness, and sliding, and SHALL NOT make the board generic
-over the grid implementation.
+over the storage implementation.
 
-The grid SHALL consult no merge rule, score, deck, or mode.
+The external `grid` crate supplies the storage; the concrete `Board`
+implements `Geometry` over it. There is no in-repo dense grid type.
 
-#### Scenario: A grid operation is rule-agnostic
-- **WHEN** a grid operation is invoked
+The geometry trait SHALL consult no merge rule, score, deck, or mode.
+
+#### Scenario: A geometry operation is rule-agnostic
+- **WHEN** a geometry operation is invoked
 - **THEN** it performs only a positional or structural operation
-- **THEN** it consults no merge threshold, score table, deck, or mode
+- **THEN** it consults no tile kind, score table, deck, or mode
 
-#### Scenario: The board uses the concrete grid
-- **WHEN** a numeric board is created
-- **THEN** it holds the repository's dense grid implementation
+#### Scenario: The board uses the external grid storage
+- **WHEN** a board is created
+- **THEN** it holds `grid::Grid<Option<Tile>>` from the external `grid` crate
 - **THEN** the board type is not parameterized by a grid type
 
 #### Scenario: Sliding preserves reading order
-- **WHEN** a grid slides tiles toward the right or downward
+- **WHEN** geometry slides tiles toward the right or downward
 - **THEN** a pair offered to the merge operation is ordered left-before-right or upper-before-lower
 - **THEN** the direction decides where a result lands, not the operand order
 
-### Requirement: The merge threshold decides whether two tiles merge
+### Requirement: The tile kind decides whether two tiles merge
 
-The system SHALL merge two tiles according to the configured threshold `x`:
+The system SHALL merge two tiles according to their carried kind:
 
-- when both tiles are below `x`, they merge only if they differ and their sum is at most `x`;
-- otherwise, they merge only if they are equal.
+- `Classic`: equal tiles merge;
+- `Threes`: below 3, different tiles merge only when their sum is at most 3; at or above 3, equal tiles merge.
 
-#### Scenario: Classic threshold
-- **WHEN** the threshold is 2 and two 2 tiles meet
+#### Scenario: Classic merging
+- **WHEN** two Classic 2 tiles meet
 - **THEN** they merge into 4
-- **THEN** a 1 and any other tile do not merge
+- **THEN** a Classic 1 and any other tile do not merge
 
-#### Scenario: Threes threshold
-- **WHEN** the threshold is 3 and a 1 and a 2 meet
+#### Scenario: Threes low pairs
+- **WHEN** a Threes 1 and a Threes 2 meet
 - **THEN** they merge into 3
-- **THEN** two 1 tiles do not merge
-- **THEN** two 2 tiles do not merge
+- **THEN** two Threes 1 tiles do not merge
+- **THEN** two Threes 2 tiles do not merge
 
-#### Scenario: Equal tiles at or above the threshold merge
-- **WHEN** the threshold is 3 and two 3 tiles meet
+#### Scenario: Threes equal tiles at or above three merge
+- **WHEN** two Threes 3 tiles meet
 - **THEN** they merge into 6
-- **THEN** two 6 tiles merge into 12
-
-#### Scenario: A higher threshold admits more low pairs
-- **WHEN** the threshold is 4 and a 1 and a 3 meet
-- **THEN** they merge into 4
-- **THEN** a 2 and a 3 do not merge because their sum exceeds the threshold
+- **THEN** two Threes 6 tiles merge into 12
 
 #### Scenario: A tile produced by a merge does not merge again in the same swipe
 - **WHEN** a swipe produces a merged tile and an equal tile is adjacent to it
@@ -84,15 +82,15 @@ The system SHALL merge two tiles according to the configured threshold `x`:
 
 ### Requirement: Board reports exactly the available swipes
 
-The system SHALL report, for a given board and merge threshold, exactly the
-swipe directions that would change the board, and no others.
+The system SHALL report, for a given board, exactly the swipe directions
+that would change the board, and no others.
 
-A swipe direction is available if and only if applying it with that threshold
-produces a board with different content.
+A swipe direction is available if and only if applying it produces a board
+with different content.
 
 #### Scenario: Reported swipes are exactly the effective ones
-- **WHEN** a board's available swipes are queried with a threshold
-- **THEN** every reported direction produces a different board when applied with that threshold
+- **WHEN** a board's available swipes are queried
+- **THEN** every reported direction produces a different board when applied
 - **THEN** every direction that would produce a different board is reported
 
 #### Scenario: A board that can only slide rightward reports Right
@@ -114,7 +112,9 @@ produces a board with different content.
 The system SHALL report, for a board, every empty position where a tile could
 be placed, in a stable order.
 
-Tile values are not the board's business: the spawn variant supplies them.
+Tile values are not the board's business: the spawn config supplies them.
+The reported set is the full empty set; a slot's `SpawnRule` narrows it when
+a mode needs the opposite line only.
 
 #### Scenario: Spawn positions are empty cells
 - **WHEN** a board's spawn space is queried
@@ -131,14 +131,14 @@ Tile values are not the board's business: the spawn variant supplies them.
 
 ### Requirement: Action application is pure and random-free
 
-The system SHALL apply an action to a board as a pure function of the board,
-the action, and the merge threshold, drawing no randomness from any source.
+The system SHALL apply an action to a board as a pure function of the board
+and the action, drawing no randomness from any source.
 
 Randomness required to choose an action is supplied by the caller, never held
 by the board.
 
 #### Scenario: Identical inputs produce identical results
-- **WHEN** the same action is applied to two boards with identical content under the same threshold
+- **WHEN** the same action is applied to two boards with identical content
 - **THEN** both produce boards with identical content
 
 #### Scenario: Applying a swipe does not place a tile
@@ -148,7 +148,7 @@ by the board.
 
 #### Scenario: Applying a placement places exactly the given cells
 - **WHEN** a placement action carrying a set of cells is applied to a board
-- **THEN** exactly those cells are set on the resulting board to the given tile values
+- **THEN** exactly those cells are set on the resulting board to the given tiles
 - **THEN** no other cell changes
 
 #### Scenario: A swipe that changes nothing is rejected
@@ -158,8 +158,8 @@ by the board.
 
 ### Requirement: Termination is equivalent to having no available swipe
 
-The system SHALL report a board as terminated, under a given merge threshold,
-if and only if it reports no available swipes under that threshold.
+The system SHALL report a board as terminated if and only if it reports no
+available swipes.
 
 #### Scenario: A terminated board reports no swipes
 - **WHEN** a board has no available swipes
@@ -196,13 +196,14 @@ full board may still admit a merge.
 The system SHALL NOT compute, store, or report a score on a board or as part of
 an action application.
 
-Score SHALL be derived by the spawn variant from the resulting board and the
-spawn record, so that the board remains a pure content value.
+Score SHALL be derived by free functions over the spawn config from the
+resulting board and the spawn record, so that the board remains a pure content
+value.
 
 #### Scenario: Applying an action reports only the resulting board
 - **WHEN** a swipe or placement is applied
 - **THEN** the result contains the resulting board and no score delta
-- **THEN** the caller obtains the score from the spawn variant when it needs one
+- **THEN** the caller obtains the score from the spawn config's formula when it needs one
 
 #### Scenario: One board supports two score formulas
 - **WHEN** the same board content is scored by the Classic and Threes formulas
