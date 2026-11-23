@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": ["src/components/game-board/**/*.ts"],
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "incremental": false,
+    "outDir": "dist/game-board",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "types": []
+  }
+}

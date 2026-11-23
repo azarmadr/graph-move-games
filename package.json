@@ -8,6 +8,7 @@
     "rustup-init": "rustup toolchain install 1.88.0 --target wasm32-unknown-unknown",
     "dev": "vite --config vite.config.ts --host 0.0.0.0",
     "build": "vite build --config vite.config.ts",
+    "build:wc": "vite build --config vite.game-board.config.ts && tsc -p tsconfig.game-board.json",
     "build-wasm": "node scripts/build-wasm.mjs",
     "serve": "vite preview --config vite.config.ts --host 0.0.0.0",
     "typecheck:libs": "tsc --build",

@@ -1,6 +1,6 @@
 import "./index.css";
 import { GameAppElement } from "./components/GameApp";
-import { GameBoardElement } from "./components/GameBoard";
+import "./components/game-board";
 
 function showError(error: unknown) {
   const target = document.querySelector("game-app");
@@ -34,5 +34,6 @@ window.addEventListener("unhandledrejection", (event) => {
   showError(event.reason);
 });
 
-customElements.define("game-app", GameAppElement);
-customElements.define("game-board", GameBoardElement);
+if (!customElements.get("game-app")) {
+  customElements.define("game-app", GameAppElement);
+}

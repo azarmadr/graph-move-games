@@ -6,12 +6,23 @@ import {
   getState,
   exportGraph,
   importGraph,
+  toBoardView,
   type GameState,
   type Direction,
   type GameConfig,
   type GameInstance,
 } from "../utils/wasmBridge";
-import { GameBoardElement } from "./GameBoard";
+import "./game-board";
+import type { GameBoardElement, SwipeDirection } from "./game-board";
+
+const ALL_SWIPES: readonly SwipeDirection[] = ["up", "down", "left", "right"];
+
+const ENGINE_DIRECTION: Record<SwipeDirection, Direction> = {
+  up: "Up",
+  down: "Down",
+  left: "Left",
+  right: "Right",
+};
 
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(/* css */ `
@@ -116,7 +127,83 @@ sheet.replaceSync(/* css */ `
   }
 
   .tab-content.active {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .board-stage {
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+  }
+
+  .board-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.55);
+    border-radius: 8px;
+    z-index: 10;
+  }
+
+  .board-overlay[hidden] {
+    display: none;
+  }
+
+  .board-overlay-card {
+    background: #f65e3b;
+    color: var(--surface, #f9f6f2);
+    padding: 24px;
+    border-radius: 8px;
+    text-align: center;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  }
+
+  .board-overlay-title {
+    font-size: 24px;
+    font-weight: 800;
+    margin-bottom: 8px;
+  }
+
+  .board-overlay-sub {
+    font-size: 14px;
+    opacity: 0.9;
+    margin-bottom: 12px;
+  }
+
+  .new-game-btn {
+    padding: 8px 16px;
+    border-radius: 4px;
+    border: none;
+    background: var(--surface, #f9f6f2);
+    color: #f65e3b;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .move-status {
+    padding: 4px 10px;
+    border-radius: 4px;
+    color: var(--surface, #f9f6f2);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .move-status[hidden] {
+    display: none;
+  }
+
+  .move-status.valid {
+    background: var(--board-outer, #8f7a66);
+  }
+
+  .move-status.invalid {
+    background: #f65e3b;
   }
 `);
 
@@ -212,31 +299,46 @@ export class GameAppElement extends HTMLElement {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
-    const map: Record<string, Direction> = {
-      ArrowUp: "Up",
-      ArrowDown: "Down",
-      ArrowLeft: "Left",
-      ArrowRight: "Right",
-      w: "Up",
-      s: "Down",
-      a: "Left",
-      d: "Right",
-      W: "Up",
-      S: "Down",
-      A: "Left",
-      D: "Right",
+    if (e.defaultPrevented) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target instanceof HTMLInputElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLTextAreaElement ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    const map: Record<string, SwipeDirection> = {
+      ArrowUp: "up",
+      ArrowDown: "down",
+      ArrowLeft: "left",
+      ArrowRight: "right",
+      w: "up",
+      s: "down",
+      a: "left",
+      d: "right",
+      W: "up",
+      S: "down",
+      A: "left",
+      D: "right",
     };
-    if (map[e.key]) {
+    const direction = map[e.key];
+    if (direction) {
       e.preventDefault();
-      void this.handleMove(map[e.key]);
+      void this.handleMove(direction);
     }
   };
 
-  private async handleMove(dir: Direction) {
+  private async handleMove(direction: SwipeDirection) {
     if (!this.state || this.state.game.is_terminated) return;
     const previous = this.state;
     try {
-      const state = await makeMove(this.state.game.id, dir);
+      const state = await makeMove(
+        previous.game.id,
+        ENGINE_DIRECTION[direction],
+      );
       const moved =
         state.game.current_board_id !== previous.game.current_board_id;
       this.lastMove = {
@@ -244,10 +346,11 @@ export class GameAppElement extends HTMLElement {
         scoreGained: moved ? state.game.score - previous.game.score : 0,
       };
       this.state = state;
-      this.render();
+      this.syncBoard();
       this.autosave();
     } catch (e) {
       console.error("move failed:", e);
+      this.syncBoard();
     }
   }
 
@@ -336,12 +439,24 @@ export class GameAppElement extends HTMLElement {
       </nav>
 
       <div class="tab-content ${tab === "play" ? "active" : ""}">
-        <game-board></game-board>
+        <div class="board-stage">
+          <game-board></game-board>
+          <div class="board-overlay" hidden>
+            <div class="board-overlay-card">
+              <div class="board-overlay-title">Game Over!</div>
+              <div class="board-overlay-sub">No more valid moves</div>
+              <button type="button" data-action="new-game" class="new-game-btn">
+                New Game
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="move-status" hidden></div>
       </div>
     `;
 
     this.bindEvents();
-    this.linkChildElements();
+    this.syncBoard();
   }
 
   private bindEvents() {
@@ -353,6 +468,13 @@ export class GameAppElement extends HTMLElement {
         this.render();
       });
     }
+
+    const newGameBtn = this.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-action="new-game"]',
+    );
+    newGameBtn?.addEventListener("click", () => {
+      void this.startNewGame(this.config.rows, this.config.cols);
+    });
 
     const sizeSelect =
       this.shadowRoot!.querySelector<HTMLSelectElement>("[data-size]");
@@ -429,19 +551,56 @@ export class GameAppElement extends HTMLElement {
     }
   }
 
-  private linkChildElements() {
+  private syncBoard() {
     const board =
       this.shadowRoot!.querySelector<GameBoardElement>("game-board");
     if (board) {
-      board.state = this.state;
-      board.lastMove = this.lastMove;
-      board.addEventListener("move", ((e: CustomEvent) => {
-        void this.handleMove(e.detail.direction);
-      }) as EventListener);
-      board.addEventListener("new-game", () => {
-        void this.startNewGame(this.config.rows, this.config.cols);
-      });
+      const terminated = this.state?.game.is_terminated ?? false;
+      board.locked = false;
+      board.view = this.state
+        ? toBoardView(this.state, {
+            label: "Board",
+            action: terminated
+              ? undefined
+              : { kind: "swipe", options: ALL_SWIPES },
+          })
+        : null;
+
+      if (!board.dataset.bound) {
+        board.dataset.bound = "true";
+        board.addEventListener("swipe", (e) => {
+          const detail = (e as CustomEvent<{ direction: SwipeDirection }>)
+            .detail;
+          void this.handleMove(detail.direction);
+        });
+        board.addEventListener("spawn", (e) => {
+          const detail = (e as CustomEvent<{ row: number; col: number }>)
+            .detail;
+          terminal.log(
+            `spawn selected at ${detail.row},${detail.col} — not supported by this engine`,
+          );
+        });
+      }
     }
 
+    const overlay =
+      this.shadowRoot!.querySelector<HTMLElement>(".board-overlay");
+    if (overlay) {
+      overlay.hidden = !(this.state?.game.is_terminated ?? false);
+    }
+
+    const status = this.shadowRoot!.querySelector<HTMLElement>(".move-status");
+    if (status) {
+      if (this.lastMove) {
+        status.hidden = false;
+        status.classList.toggle("valid", this.lastMove.moved);
+        status.classList.toggle("invalid", !this.lastMove.moved);
+        status.textContent = this.lastMove.moved
+          ? `Valid move · +${this.lastMove.scoreGained} score`
+          : "Invalid move — no board change";
+      } else {
+        status.hidden = true;
+      }
+    }
   }
 }

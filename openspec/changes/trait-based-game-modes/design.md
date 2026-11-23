@@ -321,17 +321,19 @@ classDiagram
     GraphStore --> GraphEdge : edges
     GraphEdge --> Edge : kind
     GraphEdge --> BoardId : endpoints
-
-    note for Board "grid::Grid<Option<Tile>>; None is an empty cell, no zero-tile sentinel"
-    note for BoardGame "no rule argument: the tiles answer validity; no id method, identity is a graph concern"
-    note for BoardSlot "the settled pair is (board, rule)"
-    note for SpawnRule "placement policy: AnyEmpty offers every empty cell, OppositeLine narrows to the line opposite the last swipe; named by GameConfig::placement and copied onto each slot at creation"
-    note for SpawnConfig "data only: weights/count or seed; value drawing and the score formula are free functions over it, not methods"
-    note for Deck "Threes runtime state, one deck per Game, cursor serializes with the game"
-    note for Table "open: what else a slot stores (credit, player, last swipe), and whether last_swipe is per Game or per slot in Race/Crossfire"
-    note for Game "one public entry point: act(seat, action) — swipe and place are Action constructors at the call site, not methods; seats/obligations/board are reads over the private Table; the mode wiring is private and is the only match on ModeState"
-    note for Engine "the whole surface is handle(request) -> Result<Response, EngineError>: commands mutate and record (CreateGame, Act, Import) and Export snapshots for persistence, queries read (Candidates, GetGame returns the serialized Game with every slot, GetGraph the graph); the engine records TurnReports inside handle, so game and graph meet in exactly one place, and nothing here assumes a single board per game"
 ```
+
+Notes on the diagram:
+
+- **`Board`** — `grid::Grid<Option<Tile>>`; `None` is an empty cell, no zero-tile sentinel.
+- **`BoardGame`** — no rule argument: the tiles answer validity; no `id` method, identity is a graph concern.
+- **`BoardSlot`** — the settled pair is `(board, rule)`.
+- **`SpawnRule`** — placement policy: `AnyEmpty` offers every empty cell, `OppositeLine` narrows to the line opposite the last swipe; named by `GameConfig::placement` and copied onto each slot at creation.
+- **`SpawnConfig`** — data only: weights/count or seed; value drawing and the score formula are free functions over it, not methods.
+- **`Deck`** — Threes runtime state, one deck per `Game`, cursor serializes with the game.
+- **`Table`** — open: what else a slot stores (credit, player, last swipe), and whether `last_swipe` is per `Game` or per slot in Race/Crossfire.
+- **`Game`** — one public entry point: `act(seat, action)` — swipe and place are `Action` constructors at the call site, not methods; seats/obligations/board are reads over the private `Table`; the mode wiring is private and is the only match on `ModeState`.
+- **`Engine`** — the whole surface is `handle(request) -> Result<Response, EngineError>`: commands mutate and record (`CreateGame`, `Act`, `Import`) and `Export` snapshots for persistence, queries read (`Candidates`, `GetGame` returns the serialized `Game` with every slot, `GetGraph` the graph); the engine records `TurnReport`s inside `handle`, so game and graph meet in exactly one place, and nothing here assumes a single board per game.
 
 ### Tiles: a kind and a value
 

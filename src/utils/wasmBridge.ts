@@ -1,5 +1,8 @@
 /* WASM Bridge — types that mirror the Rust JSON contract exactly */
 
+import { buildGrid } from "./types";
+import type { BoardView } from "../components/game-board/view";
+
 export interface Pos {
   r: number;
   c: number;
@@ -136,4 +139,21 @@ export async function importGraph(jsonText: string): Promise<ImportResult> {
   } catch {}
   const json = m.import_graph(payload);
   return JSON.parse(json) as ImportResult;
+}
+
+/**
+ * Adapts engine state into the `<game-board>` view model.
+ *
+ * This is the only place that knows the Rust field names. Hosts layer their
+ * own `action`/`label`/`locked` on top via `overrides`.
+ */
+export function toBoardView(
+  state: GameState,
+  overrides: Partial<BoardView> = {},
+): BoardView {
+  return {
+    grid: buildGrid(state.active_board),
+    score: state.game.score,
+    ...overrides,
+  };
 }
